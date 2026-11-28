@@ -1,6 +1,6 @@
 import test, { type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
-import { SharedRequests } from '../src/requests';
+import { setHttpConcurrency, SharedRequests } from '../src/requests';
 import { fetchJson } from '../src/http';
 import { VersionCache } from '../src/cache';
 import { AuditCache } from '../src/audit';
@@ -72,6 +72,73 @@ test('an uncancellable subscriber keeps shared work alive', async (t) => {
   assert.equal(calls[0].signal.aborted, false);
   calls[0].resolve(Response.json({}));
   assert.deepEqual(await b, {});
+});
+
+test('SDK fan-out and independent editor checks share the HTTP budget through body reads', async (t) => {
+  let active = 0;
+  let peak = 0;
+  const urls: string[] = [];
+  t.mock.method(globalThis, 'fetch', async (url: string) => {
+    urls.push(url);
+    peak = Math.max(peak, ++active);
+    const body = url.endsWith('/releases-index.json')
+      ? {
+          'releases-index': ['7.0', '8.0', '9.0', '10.0'].map((channel) => ({
+            'channel-version': channel,
+          })),
+        }
+      : { releases: [{ sdk: { version: '8.0.100' } }] };
+    const response = Response.json(body);
+    t.mock.method(response, 'json', async () => {
+      await flush();
+      active--;
+      return body;
+    });
+    return response;
+  });
+  for (const limit of [1, 2]) {
+    urls.length = 0;
+    peak = 0;
+    const results = await Promise.all(
+      ['one', 'two'].map((folder) =>
+        analyze({
+          fsPath: `/${folder}/global.json`,
+          text: '{"sdk":{"version":"8.0.100"}}',
+          settings: createSettings({ concurrency: limit }),
+          cache: new VersionCache(60000),
+          auditCache: new AuditCache(),
+          allowNetwork: true,
+        })
+      )
+    );
+    assert.ok(results.every((result) => result?.failures.size === 0));
+    assert.equal(urls.length, 10);
+    assert.equal(peak, limit);
+  }
+});
+
+test('queued HTTP cancellation skips dispatch and a failed body releases the slot for OCI', async (t) => {
+  setHttpConcurrency(1);
+  t.after(() => setHttpConcurrency(8));
+  const calls = delayedFetch(t);
+  const first = fetchJson('https://queue.example/first', { timeoutMs: 1000 });
+  const controller = new AbortController();
+  const cancelled = fetchJson('https://queue.example/cancelled', {
+    timeoutMs: 1000,
+    signal: controller.signal,
+  });
+  const next = new OciClient(1000).tags('queue.example', 'image');
+  await flush();
+  assert.equal(calls.length, 1);
+  controller.abort();
+  await assert.rejects(cancelled, { name: 'AbortError' });
+  calls[0].resolve(new Response('invalid JSON'));
+  await assert.rejects(first, SyntaxError);
+  await flush();
+  assert.equal(calls.length, 2);
+  assert.match(calls[1].url, /\/image\/tags\/list/);
+  calls[1].resolve(Response.json({ tags: ['v1'] }));
+  assert.deepEqual(await next, ['v1']);
 });
 
 test('pre-cancelled work never starts and explicit HTTP signals abort active requests', async (t) => {

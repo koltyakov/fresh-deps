@@ -201,7 +201,7 @@ export function lookupFor(
         key: (dep) =>
           dep.actionRuntime
             ? `githubActions|runtime|${dep.actionRuntime}|${dep.matrixVersions ? '3' : actionTagStyle(dep.spec)}`
-            : `githubActions|github.com|${dep.name.toLowerCase()}|${actionTagStyle(dep.spec)}${dep.revision ? `|${dep.revision}` : ''}`,
+            : `githubActions|github.com|${dep.name.toLowerCase()}|${dep.revision ? `sha|${dep.spec}|${dep.revision}` : actionTagStyle(dep.spec)}`,
         fetch: (dep) =>
           dep.actionRuntime
             ? client.fetchRuntimeVersions(

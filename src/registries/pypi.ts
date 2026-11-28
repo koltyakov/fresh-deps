@@ -41,12 +41,15 @@ export class PyPiClient {
   }
 
   private async project(url: string): Promise<SimpleProject | undefined> {
-    const response = await request(
+    return request(
       url,
       { timeoutMs: this.options.timeoutMs, headers: this.headers },
-      SIMPLE_JSON
+      SIMPLE_JSON,
+      PyPiClient.readProject
     );
-    if (!response) return undefined;
+  }
+
+  private static async readProject(response: Response): Promise<SimpleProject> {
     if (/html/i.test(response.headers.get('content-type') ?? '')) {
       const html = (await response.text()).replace(/<!--[\s\S]*?-->/g, '');
       const decode = (text: string) =>

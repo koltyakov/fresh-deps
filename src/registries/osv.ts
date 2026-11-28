@@ -81,7 +81,11 @@ function parseAdvisory(
   if (vuln.affected !== undefined && !Array.isArray(vuln.affected))
     throw new Error('Invalid OSV affected packages');
   const canonical = (value: string) =>
-    ecosystem === 'PyPI' ? value.toLowerCase().replace(/[-_.]+/g, '-') : value;
+    ecosystem === 'PyPI'
+      ? value.toLowerCase().replace(/[-_.]+/g, '-')
+      : ecosystem === 'NuGet'
+        ? value.toLowerCase()
+        : value;
   const matching = (vuln.affected ?? []).filter((entry) => {
     if (
       !entry ||

@@ -7,12 +7,51 @@ export function currentRequestSignal(): AbortSignal | undefined {
   return signals.getStore();
 }
 
-export function requestSignal(timeoutMs: number, signal?: AbortSignal): AbortSignal {
-  const inherited = currentRequestSignal();
-  const sources = [AbortSignal.timeout(timeoutMs)];
-  if (inherited) sources.push(inherited);
-  if (signal && signal !== inherited) sources.push(signal);
-  return sources.length === 1 ? sources[0] : AbortSignal.any(sources);
+// One request budget for the extension host, including independent editors and registry fan-out.
+let httpLimit = 8;
+let activeRequests = 0;
+const waiting = new Set<() => void>();
+
+function admitRequests(): void {
+  for (const start of waiting) {
+    if (activeRequests >= httpLimit) break;
+    waiting.delete(start);
+    activeRequests++;
+    start();
+  }
+}
+
+export function setHttpConcurrency(limit: number): void {
+  httpLimit = Number.isFinite(limit) ? Math.min(32, Math.max(1, Math.floor(limit))) : 8;
+  admitRequests();
+}
+
+export async function withHttpSlot<T>(
+  signal: AbortSignal | undefined,
+  work: () => Promise<T>
+): Promise<T> {
+  signal?.throwIfAborted();
+  if (activeRequests < httpLimit) activeRequests++;
+  else
+    await new Promise<void>((resolve, reject) => {
+      const start = () => {
+        signal?.removeEventListener('abort', abort);
+        resolve();
+      };
+      const abort = () => {
+        waiting.delete(start);
+        reject(signal!.reason);
+      };
+      waiting.add(start);
+      signal?.addEventListener('abort', abort, { once: true });
+    });
+  try {
+    signal?.throwIfAborted();
+    return await work();
+  } finally {
+    activeRequests--;
+    admitRequests();
+  }
 }
 
 interface Pending<T> {

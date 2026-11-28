@@ -98,6 +98,23 @@ test('OSV malformed evidence fails rather than reporting a clean audit', async (
   }
 });
 
+test('NuGet OSV matching ignores case but still requires the same package ID', async (t) => {
+  t.mock.method(globalThis, 'fetch', async () =>
+    Response.json({
+      vulns: ['Example.Library', 'Example.Other'].map((name) => ({
+        id: name,
+        affected: [{ package: { ecosystem: 'NuGet', name } }],
+      })),
+    })
+  );
+  const result = await osvAudit('dotnet', 'example.library', '1.0.0', 1000);
+  assert.equal(result.status, 'checked');
+  assert.deepEqual(
+    result.advisories.map((entry) => entry.id),
+    ['Example.Library']
+  );
+});
+
 test('candidate audits are explicit, version-specific, deduplicated and never apply updates', async (t) => {
   const calls: string[] = [];
   t.mock.method(NpmClient.prototype, 'fetchAudit', async (_name: string, version: string) => {

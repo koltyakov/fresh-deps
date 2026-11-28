@@ -1,6 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { manifestOf } from '../src/analyzer';
+import { analyze, manifestOf } from '../src/analyzer';
+import { AuditCache } from '../src/audit';
+import { VersionCache } from '../src/cache';
+import { createSettings } from './settings';
 import { parseGradleBuild } from '../src/parsers/gradleBuild';
 import { parseDeno } from '../src/parsers/deno';
 import { parseGithubActions } from '../src/parsers/githubActions';
@@ -14,6 +17,32 @@ import { JsrClient, jsrVersions } from '../src/registries/jsr';
 import { computeUpdate } from '../src/versions';
 import { schemeFor } from '../src/schemes';
 import manifest from '../package.json';
+
+test('editing only a SHA pin comment verifies the new tag with a warm cache', async (t) => {
+  const sha = 'a'.repeat(40);
+  const refs: string[] = [];
+  t.mock.method(globalThis, 'fetch', async (url: string) => {
+    if (url.includes('/tags?')) return Response.json([{ name: 'v1.0.0' }]);
+    const tag = url.split('/').at(-1)!;
+    refs.push(tag);
+    return Response.json({
+      object: { type: 'commit', sha: tag === 'v1.0.0' ? sha : 'b'.repeat(40) },
+    });
+  });
+  const cache = new VersionCache(60000);
+  const check = (tag: string) =>
+    analyze({
+      fsPath: '/project/.github/workflows/build.yml',
+      text: `jobs:\n  build:\n    steps:\n      - uses: example/action@${sha} # ${tag}`,
+      settings: createSettings(),
+      allowNetwork: true,
+      cache,
+      auditCache: new AuditCache(),
+    });
+  assert.equal((await check('v1.0.0'))!.failures.size, 0);
+  assert.match((await check('v1.0.1'))!.failures.get('example/action')!, /does not match/);
+  assert.ok(refs.includes('v1.0.1'));
+});
 
 test('runtime matrix updates select the latest within each major and preserve precision', () => {
   const resolve = (matrix: string, releases: string[], runtime = 'node') => {

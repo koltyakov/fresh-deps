@@ -46,7 +46,7 @@ async function load(key: string, name: string, timeoutMs: number): Promise<strin
   for (let page = 1; page <= 10; page++) {
     const pageKey = `${key}|${page}`;
     const previous = responses.get(pageKey);
-    const response = await request(
+    const doc = await request(
       `https://api.github.com/repos/${name}/tags?per_page=100&page=${page}`,
       {
         timeoutMs,
@@ -55,20 +55,21 @@ async function load(key: string, name: string, timeoutMs: number): Promise<strin
           ...(previous ? { 'if-none-match': previous.etag } : {}),
         },
       },
-      'application/vnd.github+json'
+      'application/vnd.github+json',
+      async (response) => {
+        if (response.status === 304 && previous) return previous.tags;
+        const body = (await response.json()) as { name: string }[];
+        if (!Array.isArray(body) || body.some((tag) => !tag || typeof tag.name !== 'string'))
+          throw new Error('invalid GitHub tags response');
+        const etag = response.headers.get('etag');
+        if (etag) {
+          if (responses.size >= 1000) responses.delete(responses.keys().next().value!);
+          responses.set(pageKey, { etag, tags: body });
+        }
+        return body;
+      }
     );
-    if (!response) return undefined;
-    const doc =
-      response.status === 304 && previous
-        ? previous.tags
-        : ((await response.json()) as { name: string }[]);
-    if (!Array.isArray(doc) || doc.some((tag) => !tag || typeof tag.name !== 'string'))
-      throw new Error('invalid GitHub tags response');
-    const etag = response.headers.get('etag');
-    if (etag) {
-      if (responses.size >= 1000) responses.delete(responses.keys().next().value!);
-      responses.set(pageKey, { etag, tags: doc });
-    }
+    if (!doc) return undefined;
     tags.push(...doc.map((tag) => tag.name));
     if (doc.length < 100) return tags;
   }

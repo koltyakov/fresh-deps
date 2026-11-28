@@ -7,6 +7,7 @@ import { NpmClient } from '../src/registries/npm';
 import type { AuditResponse } from '../src/types';
 import npmrc = require('../src/npmrc');
 import { createSettings } from './settings';
+import { auditCandidate } from '../src/candidateAudit';
 
 const vulnerable: AuditResponse = {
   status: 'checked',
@@ -68,6 +69,72 @@ test('Deno npm imports share real OSV audit results with package.json without su
   });
   assert.equal(privateResult?.audits[0].result.status, 'unsupported');
   assert.equal(queries.length, 1);
+});
+
+test('scoped npm OSV audits require anonymous visibility for baselines and candidates', async (t) => {
+  t.mock.method(
+    npmrc,
+    'readNpmConfig',
+    () => new Map([['//registry.npmjs.org/:_authToken', 'test-token']])
+  );
+  const queries: unknown[] = [];
+  const probes: string[] = [];
+  t.mock.method(globalThis, 'fetch', async (url: string, options: RequestInit) => {
+    if (url === 'https://api.osv.dev/v1/query') {
+      queries.push(JSON.parse(options.body as string));
+      return Response.json({});
+    }
+    const name = decodeURIComponent(new URL(url).pathname.slice(1).replace(/\/latest$/, ''));
+    if (!new Headers(options.headers).has('authorization')) {
+      probes.push(name);
+      assert.equal(options.redirect, 'error');
+      return name === '@org/public' ? Response.json({ name }) : new Response(null, { status: 404 });
+    }
+    return Response.json(
+      url.endsWith('/latest')
+        ? { name, version: '2.0.0' }
+        : { name, versions: { '1.0.0': {}, '2.0.0': {} } }
+    );
+  });
+  const settings = createSettings({
+    auditEnabled: true,
+    auditProvider: 'osv',
+    npm: { registry: 'https://registry.npmjs.org' },
+  });
+  const auditCache = new AuditCache();
+  for (const [file, ecosystem, text, name] of [
+    ['deno.json', 'deno', '{"imports":{"alias":"npm:@org/private@1.0.0"}}', '@org/private'],
+    ['package.json', 'npm', '{"dependencies":{"alias":"npm:@org/public@1.0.0"}}', '@org/public'],
+  ] as const) {
+    const fsPath = `/project/${file}`;
+    const result = await analyze({
+      fsPath,
+      text,
+      settings,
+      auditCache,
+      cache: new VersionCache(60000),
+      allowNetwork: true,
+    });
+    const candidate = await auditCandidate(
+      fsPath,
+      ecosystem,
+      result!.updates[0],
+      '2.0.0',
+      settings,
+      auditCache
+    );
+    const expected = name === '@org/public' ? 'checked' : 'unsupported';
+    assert.equal(result!.audits[0].result.status, expected);
+    assert.equal(candidate.result.status, expected);
+  }
+  assert.deepEqual(probes, ['@org/private', '@org/private', '@org/public', '@org/public']);
+  assert.deepEqual(
+    queries,
+    ['1.0.0', '2.0.0'].map((version) => ({
+      package: { ecosystem: 'npm', name: '@org/public' },
+      version,
+    }))
+  );
 });
 
 function setup(t: TestContext, spec = '1.0.0') {

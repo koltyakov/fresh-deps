@@ -3,7 +3,21 @@ import { fetchJson, HttpError, type RequestOptions } from '../http';
 import { authHeaderFor, readNpmConfig, type NpmConfig } from '../npmrc';
 import type { AuditResponse, PackageMeta, RegistryVersions, SecurityAdvisory } from '../types';
 
-const DEFAULT_REGISTRY = 'https://registry.npmjs.org';
+export const PUBLIC_NPM_REGISTRY = 'https://registry.npmjs.org';
+
+/** A scoped name can be private even on npmjs.org. Never use .npmrc auth for this check. */
+export async function isPublicScopedPackage(name: string, timeoutMs: number): Promise<boolean> {
+  try {
+    const doc = await fetchJson<{ name?: string }>(
+      `${PUBLIC_NPM_REGISTRY}/${encodeURIComponent(name)}/latest`,
+      { timeoutMs, redirect: 'error' }
+    );
+    return doc?.name === name;
+  } catch (error) {
+    if (error instanceof HttpError && (error.status === 401 || error.status === 403)) return false;
+    throw error;
+  }
+}
 /** Abbreviated metadata: same version list, a fraction of the payload. */
 const ABBREVIATED = 'application/vnd.npm.install-v1+json;q=1.0, application/json;q=0.8, */*';
 
@@ -92,7 +106,7 @@ export class NpmClient {
     });
     if (!body) {
       const source = this.registryFor(name);
-      return source === DEFAULT_REGISTRY && !name.startsWith('@')
+      return source === PUBLIC_NPM_REGISTRY && !name.startsWith('@')
         ? { packageMissing: true, source }
         : { error: 'Package not found or not accessible in the configured registry.', source };
     }
@@ -212,7 +226,7 @@ export class NpmClient {
     }
     const scope = name.startsWith('@') ? name.slice(0, name.indexOf('/')) : undefined;
     const scoped = scope ? this.config.get(`${scope}:registry`) : undefined;
-    return trimSlash(scoped ?? this.config.get('registry') ?? DEFAULT_REGISTRY);
+    return trimSlash(scoped ?? this.config.get('registry') ?? PUBLIC_NPM_REGISTRY);
   }
 
   private requestOptions(name: string): RequestOptions {

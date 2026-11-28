@@ -441,6 +441,9 @@ unknown compatibility. Unresolved sources are logged; incomplete/empty checks ap
 Enable `freshDeps.audit.enabled` for advisory hovers and status summaries. Defaults use configured
 npm endpoints or public PyPI; select `freshDeps.audit.provider: "osv"` for supported public ecosystems.
 Custom/private sources never go to OSV; unsupported audits do not trigger provider fallback.
+For scoped npm packages, including aliases and Deno `npm:` imports, Fresh Deps first checks
+that npmjs.org returns the package name without credentials. If the package is private or
+missing, Fresh Deps does not send its name or version to OSV.
 
 Providers receive package names and pins, range baselines, or lockfile selections, not an installed
 or transitive dependency scan. OSV includes severity, CVSS evidence, and affected ranges; missing
@@ -511,7 +514,7 @@ and package names may reveal private details. Review before sharing.
 | `freshDeps.prereleasePolicy` | `inherit` | Preserve legacy behavior, exclude prereleases, allow them conditionally, or always consider them |
 | `freshDeps.runtimeVersions` | `{}` | Concrete interpreter versions for runtime-compatible release hints |
 | `freshDeps.cacheDurationMinutes` | `60` | How long resolved versions are reused |
-| `freshDeps.concurrency` | `8` | Parallel registry requests |
+| `freshDeps.concurrency` | `8` | Maximum simultaneous registry HTTP requests, shared by editor checks, hovers, audits, and reports |
 | `freshDeps.requestTimeoutMs` | `10000` | Per-request timeout |
 | `freshDeps.showSatisfyingUpdates` | `true` | Show the newest same-major update before the latest major, including exact pins, and report in-range updates |
 | `freshDeps.includePrerelease` | `false` | Treat prereleases as updates |

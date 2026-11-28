@@ -1,4 +1,5 @@
 import { proxyExclusion } from './registries/go';
+import { isPublicScopedPackage, PUBLIC_NPM_REGISTRY } from './registries/npm';
 import { osvAudit } from './registries/osv';
 import type { Lookup } from './lookups/types';
 import type { Settings } from './settings';
@@ -19,6 +20,27 @@ export function auditFetcher(
   )
     return undefined;
   if (settings.auditProvider !== 'osv') return lookup.fetchAudit;
+  const npmName =
+    ecosystem === 'npm'
+      ? dep.name
+      : ecosystem === 'deno' && dep.name.startsWith('npm:')
+        ? dep.name.slice(4)
+        : undefined;
+  if (npmName !== undefined) {
+    if (
+      lookup.availabilitySource?.(dep) !== PUBLIC_NPM_REGISTRY ||
+      (dep.source && dep.source.replace(/\/+$/, '') !== PUBLIC_NPM_REGISTRY)
+    )
+      return undefined;
+    return async (_, version) => {
+      if (
+        npmName.startsWith('@') &&
+        !(await isPublicScopedPackage(npmName, settings.requestTimeoutMs))
+      )
+        return { status: 'unsupported' };
+      return osvAudit('npm', npmName, version, settings.requestTimeoutMs);
+    };
+  }
   const key = lookup.key(dep);
   const sources = key.match(/https?:\/\/[^|]+/g) ?? [];
   const publicSource =

@@ -55,6 +55,7 @@ import { RuntimeClient } from './registries/runtime';
 import { cargoProject, nugetProject, dartProject } from './projectSources';
 import { readProjectFile, isReferencedImportMap, jsonc } from './projectFiles';
 import { registeredManifest } from './manifests';
+import { setHttpConcurrency } from './requests';
 
 export { lookupFor } from './lookups';
 export type { Lookup, PackageDetails, VersionPair } from './lookups/types';
@@ -158,6 +159,7 @@ export function ecosystemOf(fsPath: string): Ecosystem | undefined {
 }
 
 export async function analyze(request: AnalyzeRequest): Promise<AnalyzeResult | undefined> {
+  setHttpConcurrency(request.settings.concurrency);
   const isCancelled = () => request.signal?.aborted || request.isCancelled?.();
   const cacheGeneration = request.cache.generation;
   const manifest = manifestOf(request.fsPath);

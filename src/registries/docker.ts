@@ -1,8 +1,7 @@
 import { dockerScheme, dockerTag } from '../docker';
-import { fetchJson, HttpError } from '../http';
+import { fetchJson, HttpError, readHttpResponse } from '../http';
 import type { RegistryVersions } from '../types';
 import { OciClient, basicAuth } from './oci';
-import { requestSignal } from '../requests';
 
 export function dockerVersions(tags: string[], spec: string): RegistryVersions {
   const style = dockerTag(spec)?.style;
@@ -29,11 +28,11 @@ export class DockerClient {
     const tags = await pending;
     const versions = tags ? dockerVersions(tags, spec) : { error: 'not found' };
     if (revision && versions.latest) {
-      const response = await new OciClient(this.timeoutMs).response(
+      const digest = await new OciClient(this.timeoutMs).response(
         `https://${host ?? 'registry-1.docker.io'}/v2/${name}/manifests/${encodeURIComponent(versions.latest)}`,
-        'application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json'
+        'application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json',
+        (response) => response.headers.get('docker-content-digest')
       );
-      const digest = response?.headers.get('docker-content-digest');
       if (digest && /^sha256:[a-f\d]{64}$/.test(digest))
         return { ...versions, revision: digest, latestRaw: `${versions.latest}@${digest}` };
     }
@@ -56,24 +55,34 @@ export class DockerClient {
     const base = `https://registry-1.docker.io/v2/${name}/tags/list`;
     let url = `${base}?n=10000`;
     for (let page = 0; page < 100; page++) {
-      const response = await fetch(url, {
-        headers: {
-          authorization: `Bearer ${token}`,
-          accept: 'application/json',
-          'user-agent': 'vscode-fresh-deps',
+      const pageData = await readHttpResponse(
+        url,
+        {
+          headers: {
+            authorization: `Bearer ${token}`,
+            accept: 'application/json',
+            'user-agent': 'vscode-fresh-deps',
+          },
+          timeoutMs: this.timeoutMs,
+          redirect: 'error',
         },
-        signal: requestSignal(this.timeoutMs),
-        redirect: 'error',
-      });
-      if (response.status === 404) return undefined;
-      if (!response.ok)
-        throw new HttpError(response.status, `${response.status} ${response.statusText}`);
-      const doc = (await response.json()) as { tags?: string[] | null };
-      if (doc.tags === null) return tags;
-      if (!Array.isArray(doc.tags) || doc.tags.some((tag) => typeof tag !== 'string'))
-        throw new Error('invalid Docker Hub tags response');
-      tags.push(...doc.tags);
-      const link = response.headers.get('link');
+        async (response) => {
+          if (response.status === 404) return undefined;
+          if (!response.ok)
+            throw new HttpError(response.status, `${response.status} ${response.statusText}`);
+          const doc = (await response.json()) as { tags?: string[] | null };
+          if (
+            doc.tags !== null &&
+            (!Array.isArray(doc.tags) || doc.tags.some((tag) => typeof tag !== 'string'))
+          )
+            throw new Error('invalid Docker Hub tags response');
+          return { tags: doc.tags, link: response.headers.get('link') };
+        }
+      );
+      if (!pageData) return undefined;
+      if (pageData.tags === null) return tags;
+      tags.push(...pageData.tags);
+      const { link } = pageData;
       if (!link) return tags;
       const href = /<([^>]+)>\s*;\s*rel="?next"?/.exec(link)?.[1];
       if (!href) throw new Error('invalid Docker Hub pagination link');

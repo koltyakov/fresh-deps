@@ -33,12 +33,25 @@ export async function fetchText(url: string, options: RequestOptions): Promise<s
 
 const cooldowns = new Map<string, number>();
 
+function throwIfCoolingDown(origin: string): void {
+  const retryAt = cooldowns.get(origin);
+  if (retryAt && retryAt > Date.now())
+    throw new HttpError(
+      429,
+      `Registry rate limited until ${new Date(retryAt).toISOString()}`,
+      retryAt
+    );
+}
+
 /** Hold the shared slot through body consumption, including error and headers-only responses. */
 export async function readHttpResponse<T>(
   url: string,
   options: RequestOptions,
   read: (response: Response) => T | Promise<T>
 ): Promise<T> {
+  const origin = new URL(url).origin;
+  // Fail fast without queueing for a slot, then recheck in case a queued peer hit the limit.
+  throwIfCoolingDown(origin);
   const inherited = currentRequestSignal();
   const { timeoutMs, signal: explicit, ...init } = options;
   const signal =
@@ -46,13 +59,7 @@ export async function readHttpResponse<T>(
       ? AbortSignal.any([inherited, explicit])
       : (inherited ?? explicit);
   return withHttpSlot(signal, async () => {
-    const retryAt = cooldowns.get(new URL(url).origin);
-    if (retryAt && retryAt > Date.now())
-      throw new HttpError(
-        429,
-        `Registry rate limited until ${new Date(retryAt).toISOString()}`,
-        retryAt
-      );
+    throwIfCoolingDown(origin);
     const timeout = AbortSignal.timeout(timeoutMs);
     const response = await fetch(url, {
       ...init,
@@ -61,7 +68,8 @@ export async function readHttpResponse<T>(
     try {
       return await read(response);
     } finally {
-      if (!response.bodyUsed) await response.body?.cancel();
+      // Releasing an unread body is cleanup only; an errored stream must not replace the result.
+      if (!response.bodyUsed) await response.body?.cancel().catch(() => {});
     }
   });
 }

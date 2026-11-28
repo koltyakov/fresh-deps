@@ -19,10 +19,11 @@ type Events = {
   config: (event: { affectsConfiguration(): boolean }) => void;
 };
 
-function setup(t: TestContext) {
+function setup(t: TestContext, concurrency = 8) {
   // Activation registers these listeners before setup returns.
   const events = {} as Events;
   const calls: string[] = [];
+  const httpLimits: number[] = [];
   const hoverPatterns: string[] = [];
   const pending: {
     request: { isCancelled(): boolean; signal: AbortSignal };
@@ -33,6 +34,7 @@ function setup(t: TestContext) {
     enabled: true,
     useLockfiles: true,
     cacheDurationMinutes: 60,
+    concurrency,
     exclude: [] as string[],
   };
   const lockEvents: (() => void)[] = [];
@@ -138,6 +140,7 @@ function setup(t: TestContext) {
       readSettings: (uri?: MockEditor['document']['uri']) =>
         (uri && scopedSettings.get(uri.toString())) || settings,
     },
+    './requests': { setHttpConcurrency: (limit: number) => httpLimits.push(limit) },
     './reportCommand': { registerReportCommand: noop },
     './candidateAuditCommand': { registerCandidateAuditCommand: noop },
     './analyzer': {
@@ -211,6 +214,7 @@ function setup(t: TestContext) {
     subscriptions,
     lockEvents,
     lockPatterns,
+    httpLimits,
   };
 }
 
@@ -437,6 +441,18 @@ test('an ecosystem disabled during a check clears its existing decorations', asy
   state.pending[2].resolve(undefined);
   await flush();
   assert.ok(state.calls.includes('clear:/a/package.json'));
+});
+
+test('the HTTP limit applies on activation and on configuration changes without a manifest check', (t) => {
+  // analyze is mocked here, so every recorded limit comes from the extension itself.
+  const state = setup(t, 3);
+  assert.deepEqual(state.httpLimits, [3]);
+  // Hovers, reports and candidate audits still need the new limit with no visible manifest.
+  state.editors.length = 0;
+  state.settings.concurrency = 5;
+  state.configure();
+  assert.deepEqual(state.httpLimits, [3, 5]);
+  assert.equal(state.pending.length, 1);
 });
 
 test('closing a document invalidates its pending check', async (t) => {

@@ -13,11 +13,17 @@ import { registerCandidateAuditCommand } from './candidateAuditCommand';
 import { exclusionFor } from './policies';
 import { basename } from 'path';
 import { statusDetails } from './statusDetails';
+import { setHttpConcurrency } from './requests';
+import { clearNpmVisibilityCache } from './registries/npm';
 
 const CACHE_STATE_KEY = 'freshDeps.cache.v4';
 const TYPING_DEBOUNCE_MS = 400;
 
 export function activate(context: vscode.ExtensionContext): void {
+  // The HTTP budget is window-scoped and shared by checks, hovers, reports and candidate audits,
+  // so apply it directly rather than waiting for the next editor check.
+  const applyHttpConcurrency = () => setHttpConcurrency(readSettings().concurrency);
+  applyHttpConcurrency();
   const cache = new VersionCache(readSettings().cacheDurationMinutes * 60_000);
   const auditCache = new AuditCache();
   cache.restore(context.globalState.get(CACHE_STATE_KEY));
@@ -277,6 +283,7 @@ export function activate(context: vscode.ExtensionContext): void {
       if (!event.affectsConfiguration('freshDeps')) {
         return;
       }
+      applyHttpConcurrency();
       // Invalidate checks for hidden documents too, before refreshing visible ones.
       for (const [key, generation] of generations) {
         generations.set(key, generation + 1);
@@ -296,6 +303,7 @@ export function activate(context: vscode.ExtensionContext): void {
       clearManifestCache();
       cache.clear();
       auditCache.clear();
+      clearNpmVisibilityCache();
       details.clear();
       await vscode.window.withProgress(
         { location: vscode.ProgressLocation.Window, title: 'Fresh Deps: checking for updates' },
@@ -319,6 +327,7 @@ export function activate(context: vscode.ExtensionContext): void {
     vscode.commands.registerCommand('freshDeps.clearCache', async () => {
       cache.clear();
       auditCache.clear();
+      clearNpmVisibilityCache();
       details.clear();
       await context.globalState.update(CACHE_STATE_KEY, undefined);
       vscode.window.showInformationMessage('Fresh Deps: version cache cleared.');

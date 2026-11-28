@@ -5,18 +5,36 @@ import type { AuditResponse, PackageMeta, RegistryVersions, SecurityAdvisory } f
 
 export const PUBLIC_NPM_REGISTRY = 'https://registry.npmjs.org';
 
-/** A scoped name can be private even on npmjs.org. Never use .npmrc auth for this check. */
+export const NPM_VISIBILITY_TTL_MS = 10 * 60_000;
+const visibility = new Map<string, { visible: boolean; expires: number }>();
+
+export function clearNpmVisibilityCache(): void {
+  visibility.clear();
+}
+
+/**
+ * A scoped name can be private even on npmjs.org. Never use .npmrc auth for this check.
+ * Definite answers are reused briefly; failures are never cached, so the next audit probes again.
+ */
 export async function isPublicScopedPackage(name: string, timeoutMs: number): Promise<boolean> {
+  const cached = visibility.get(name);
+  if (cached && cached.expires > Date.now()) return cached.visible;
+  visibility.delete(name);
+  let visible: boolean;
   try {
     const doc = await fetchJson<{ name?: string }>(
       `${PUBLIC_NPM_REGISTRY}/${encodeURIComponent(name)}/latest`,
       { timeoutMs, redirect: 'error' }
     );
-    return doc?.name === name;
+    visible = doc?.name === name;
   } catch (error) {
-    if (error instanceof HttpError && (error.status === 401 || error.status === 403)) return false;
-    throw error;
+    if (!(error instanceof HttpError && (error.status === 401 || error.status === 403)))
+      throw error;
+    visible = false;
   }
+  if (visibility.size >= 1000) visibility.delete(visibility.keys().next().value!);
+  visibility.set(name, { visible, expires: Date.now() + NPM_VISIBILITY_TTL_MS });
+  return visible;
 }
 /** Abbreviated metadata: same version list, a fraction of the payload. */
 const ABBREVIATED = 'application/vnd.npm.install-v1+json;q=1.0, application/json;q=0.8, */*';

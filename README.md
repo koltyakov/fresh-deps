@@ -443,7 +443,10 @@ npm endpoints or public PyPI; select `freshDeps.audit.provider: "osv"` for suppo
 Custom/private sources never go to OSV; unsupported audits do not trigger provider fallback.
 For scoped npm packages, including aliases and Deno `npm:` imports, Fresh Deps first checks
 that npmjs.org returns the package name without credentials. If the package is private or
-missing, Fresh Deps does not send its name or version to OSV.
+missing, Fresh Deps does not send its name or version to OSV. Visibility answers are reused for
+10 minutes, or until **Fresh Deps: Check for Updates** or **Fresh Deps: Clear Version Cache**
+runs; failed checks are not reused and never fall
+back to OSV.
 
 Providers receive package names and pins, range baselines, or lockfile selections, not an installed
 or transitive dependency scan. OSV includes severity, CVSS evidence, and affected ranges; missing

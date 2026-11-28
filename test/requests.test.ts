@@ -1,7 +1,7 @@
 import test, { type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { setHttpConcurrency, SharedRequests } from '../src/requests';
-import { fetchJson } from '../src/http';
+import { fetchJson, HttpError } from '../src/http';
 import { VersionCache } from '../src/cache';
 import { AuditCache } from '../src/audit';
 import { analyze } from '../src/analyzer';
@@ -75,6 +75,7 @@ test('an uncancellable subscriber keeps shared work alive', async (t) => {
 });
 
 test('SDK fan-out and independent editor checks share the HTTP budget through body reads', async (t) => {
+  t.after(() => setHttpConcurrency(8));
   let active = 0;
   let peak = 0;
   const urls: string[] = [];
@@ -139,6 +140,65 @@ test('queued HTTP cancellation skips dispatch and a failed body releases the slo
   assert.match(calls[1].url, /\/image\/tags\/list/);
   calls[1].resolve(Response.json({ tags: ['v1'] }));
   assert.deepEqual(await next, ['v1']);
+});
+
+test('releasing an errored unread body keeps a headers-only result and frees the slot', async (t) => {
+  setHttpConcurrency(1);
+  t.after(() => setHttpConcurrency(8));
+  const digest = `sha256:${'a'.repeat(64)}`;
+  const urls: string[] = [];
+  t.mock.method(globalThis, 'fetch', async (url: string) => {
+    urls.push(url);
+    return url.endsWith('/next')
+      ? Response.json({ ok: true })
+      : new Response(
+          new ReadableStream({
+            start(controller) {
+              controller.error(new Error('stream reset'));
+            },
+          }),
+          { headers: { 'docker-content-digest': digest } }
+        );
+  });
+  const value = await new OciClient(1000).response(
+    'https://errored-body.example/v2/image/manifests/v1',
+    'application/json',
+    (response) => response.headers.get('docker-content-digest')
+  );
+  assert.equal(value, digest);
+  assert.deepEqual(await fetchJson('https://errored-body.example/next', { timeoutMs: 1000 }), {
+    ok: true,
+  });
+  assert.equal(urls.length, 2);
+});
+
+test('rate-limited origins fail fast without queueing or dispatching', async (t) => {
+  setHttpConcurrency(1);
+  t.after(() => setHttpConcurrency(8));
+  const calls = delayedFetch(t);
+  const limited = fetchJson('https://limited.example/first', { timeoutMs: 1000 });
+  const queued = fetchJson('https://limited.example/queued', { timeoutMs: 1000 });
+  await flush();
+  assert.equal(calls.length, 1);
+  calls[0].resolve(new Response(null, { status: 429, headers: { 'retry-after': '60' } }));
+  await assert.rejects(limited, { status: 429 });
+  // Queued before the cooldown existed, so the recheck after admission must stop it.
+  await assert.rejects(queued, { status: 429, message: /rate limited until/ });
+  assert.equal(calls.length, 1);
+
+  const busy = fetchJson('https://busy.example/held', { timeoutMs: 1000 });
+  await flush();
+  assert.equal(calls.length, 2);
+  let failure: unknown;
+  void fetchJson('https://limited.example/later', { timeoutMs: 1000 }).catch((error) => {
+    failure = error;
+  });
+  await flush();
+  assert.ok(failure instanceof HttpError, 'Must not wait for the busy slot');
+  assert.equal(failure.status, 429);
+  assert.equal(calls.length, 2);
+  calls[1].resolve(Response.json({}));
+  assert.deepEqual(await busy, {});
 });
 
 test('pre-cancelled work never starts and explicit HTTP signals abort active requests', async (t) => {

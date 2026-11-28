@@ -3,11 +3,18 @@ import assert from 'node:assert/strict';
 import { analyze, type AnalyzeRequest } from '../src/analyzer';
 import { AuditCache } from '../src/audit';
 import { VersionCache } from '../src/cache';
-import { NpmClient } from '../src/registries/npm';
-import type { AuditResponse } from '../src/types';
+import {
+  clearNpmVisibilityCache,
+  isPublicScopedPackage,
+  NPM_VISIBILITY_TTL_MS,
+  NpmClient,
+} from '../src/registries/npm';
+import type { AuditResponse, DependencyRef } from '../src/types';
 import npmrc = require('../src/npmrc');
 import { createSettings } from './settings';
 import { auditCandidate } from '../src/candidateAudit';
+import { auditFetcher } from '../src/auditRouting';
+import { lookupFor } from '../src/lookups';
 
 const vulnerable: AuditResponse = {
   status: 'checked',
@@ -72,6 +79,8 @@ test('Deno npm imports share real OSV audit results with package.json without su
 });
 
 test('scoped npm OSV audits require anonymous visibility for baselines and candidates', async (t) => {
+  clearNpmVisibilityCache();
+  t.after(clearNpmVisibilityCache);
   t.mock.method(
     npmrc,
     'readNpmConfig',
@@ -127,7 +136,8 @@ test('scoped npm OSV audits require anonymous visibility for baselines and candi
     assert.equal(result!.audits[0].result.status, expected);
     assert.equal(candidate.result.status, expected);
   }
-  assert.deepEqual(probes, ['@org/private', '@org/private', '@org/public', '@org/public']);
+  // Baseline and candidate audits for the same package share one visibility probe.
+  assert.deepEqual(probes, ['@org/private', '@org/public']);
   assert.deepEqual(
     queries,
     ['1.0.0', '2.0.0'].map((version) => ({
@@ -136,6 +146,74 @@ test('scoped npm OSV audits require anonymous visibility for baselines and candi
     }))
   );
 });
+
+test('scoped npm visibility reuses public and private answers until they expire', async (t) => {
+  clearNpmVisibilityCache();
+  t.after(clearNpmVisibilityCache);
+  t.mock.timers.enable({ apis: ['Date'], now: 1_000_000 });
+  const probes: string[] = [];
+  t.mock.method(globalThis, 'fetch', async (url: string) => {
+    const name = decodeURIComponent(new URL(url).pathname.slice(1).replace(/\/latest$/, ''));
+    probes.push(name);
+    if (name === '@ttl/public') return Response.json({ name });
+    if (name === '@ttl/forbidden') return new Response(null, { status: 403 });
+    return new Response(null, { status: 404 });
+  });
+  const names = ['@ttl/public', '@ttl/forbidden', '@ttl/missing'];
+  const check = () => Promise.all(names.map((name) => isPublicScopedPackage(name, 1000)));
+  assert.deepEqual(await check(), [true, false, false]);
+  assert.deepEqual(await check(), [true, false, false]);
+  t.mock.timers.tick(NPM_VISIBILITY_TTL_MS - 1);
+  assert.deepEqual(await check(), [true, false, false]);
+  assert.deepEqual(probes, names);
+  t.mock.timers.tick(1);
+  assert.deepEqual(await check(), [true, false, false]);
+  assert.deepEqual(probes, [...names, ...names]);
+});
+
+for (const failure of ['server error', 'network error'] as const) {
+  test(`a scoped npm visibility ${failure} never reaches OSV and is not cached`, async (t) => {
+    clearNpmVisibilityCache();
+    t.after(clearNpmVisibilityCache);
+    t.mock.method(npmrc, 'readNpmConfig', () => new Map());
+    let probes = 0;
+    let osvQueries = 0;
+    let outage = true;
+    t.mock.method(globalThis, 'fetch', async (url: string) => {
+      if (url === 'https://api.osv.dev/v1/query') {
+        osvQueries++;
+        return Response.json({});
+      }
+      probes++;
+      if (!outage) return Response.json({ name: '@org/flaky' });
+      if (failure === 'network error') throw new TypeError('fetch failed');
+      return new Response(null, { status: 503 });
+    });
+    const settings = createSettings({
+      auditEnabled: true,
+      auditProvider: 'osv',
+      npm: { registry: 'https://registry.npmjs.org' },
+    });
+    const dep: DependencyRef = {
+      name: '@org/flaky',
+      spec: '1.0.0',
+      line: 0,
+      section: 'dependencies',
+    };
+    const fetch = auditFetcher(
+      dep,
+      'npm',
+      lookupFor('npm', '/project/package.json', settings)!,
+      settings
+    )!;
+    await assert.rejects(fetch(dep, '1.0.0'));
+    assert.equal(osvQueries, 0);
+    outage = false;
+    assert.equal((await fetch(dep, '1.0.0')).status, 'checked');
+    assert.equal(probes, 2);
+    assert.equal(osvQueries, 1);
+  });
+}
 
 function setup(t: TestContext, spec = '1.0.0') {
   t.mock.method(npmrc, 'readNpmConfig', () => new Map());

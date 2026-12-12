@@ -180,6 +180,7 @@ Customize the colors through `workbench.colorCustomizations` using `freshDeps.co
   proxied nor fetched directly. Process environment takes precedence over Go's persisted environment.
 - Checks `go`/`toolchain` directives in `go.mod` and `go.work` against official releases; probes newer
   `/vN` and `gopkg.in` `.vN` major paths and shows the required import path.
+  Update hints and candidate audits use the selected release's module path, including for prereleases.
 
 ### Python
 
@@ -188,6 +189,9 @@ Customize the colors through `workbench.colorCustomizations` using `freshDeps.co
   `constraints.txt`, `*-requirements.txt`, and `requirements/*.txt`.
 - Uses configured/environment/pip indexes, explicit uv/Poetry/Pipfile sources, and `--index-url`.
   Skips workspace/path/Git dependencies, unresolved conditional or multi-index sources, and local links.
+- For Poetry 2, a `source` in `tool.poetry.dependencies` also applies to matching `project.dependencies`
+  and optional dependencies. This package-specific source takes precedence over `freshDeps.python.indexUrl`.
+  Fresh Deps skips ambiguous or unresolved assignments without sending a version or audit request.
 - Supports JSON/HTML Simple APIs, `requires-python`, PEP 440 ordering, and Poetry `^`/`~` bounds.
   Updates exclude fully yanked releases. Bare names, `!=`/`<`-only constraints, direct references,
   and `-e`/`-r` lines have no comparison baseline and are skipped.
@@ -407,6 +411,9 @@ ambiguous entries fall back to declarations. Private sources require evidence. H
 provenance, and lockfile changes refresh visible manifests. Cache-duration changes invalidate entries;
 zero prevents persisted reuse.
 
+For npm, the locked package must match the declared package or alias target. If an old alias points
+to another package, updates and audits use the version declared in the manifest.
+
 Bun `bun.lock` supports JSONC, aliases, and workspace-local/hoisted selections. Binary `bun.lockb`
 is detected but not decoded; [migrate it to text](https://bun.com/docs/pm/lockfile#text-based-lockfile)
 to use resolved baselines. Fresh Deps never runs Bun or converts lockfiles.
@@ -452,6 +459,10 @@ Providers receive package names and pins, range baselines, or lockfile selection
 or transitive dependency scan. OSV includes severity, CVSS evidence, and affected ranges; missing
 severity is unknown, and fixed boundaries are branch-specific. Results are cached without persistence;
 typing never queries providers. Refresh and Clear Version Cache discard audits.
+
+Fresh Deps follows up to 10 OSV pages per audit, including pages that contain only a continuation
+token. If more pages remain or a token is invalid or repeated, the audit fails. For crates.io, OSV
+matches names case-insensitively and treats `-` and `_` as equivalent.
 
 `Fresh Deps: Audit an Update Version` checks a selected target under the same restrictions without
 editing or installing. Auditing must be enabled. "No advisories reported" is not a safety guarantee.

@@ -17,6 +17,13 @@ const ecosystems: Partial<Record<Ecosystem, string>> = {
   elixir: 'Hex',
 };
 
+const MAX_PAGES = 10;
+
+interface OsvPage {
+  vulns?: OsvVulnerability[];
+  next_page_token?: string;
+}
+
 export async function osvAudit(
   ecosystem: Ecosystem,
   name: string,
@@ -29,23 +36,39 @@ export async function osvAudit(
   }
   const mapped = ecosystems[ecosystem];
   if (!mapped) return { status: 'unsupported' };
-  const doc = await fetchJson<{ vulns?: OsvVulnerability[] }>('https://api.osv.dev/v1/query', {
-    timeoutMs,
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ package: { ecosystem: mapped, name }, version }),
-  });
-  if (
-    !doc ||
-    typeof doc !== 'object' ||
-    Array.isArray(doc) ||
-    (doc.vulns !== undefined && !Array.isArray(doc.vulns))
-  )
-    throw new Error('Invalid OSV response');
-  return {
-    status: 'checked',
-    advisories: (doc.vulns ?? []).flatMap((vuln) => parseAdvisory(vuln, mapped, name)),
-  };
+  const advisories = new Map<string, SecurityAdvisory>();
+  const tokens = new Set<string>();
+  let pageToken: string | undefined;
+  for (let page = 0; page < MAX_PAGES; page++) {
+    const doc = await fetchJson<OsvPage>('https://api.osv.dev/v1/query', {
+      timeoutMs,
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        package: { ecosystem: mapped, name },
+        version,
+        page_token: pageToken,
+      }),
+    });
+    if (
+      !doc ||
+      typeof doc !== 'object' ||
+      Array.isArray(doc) ||
+      (doc.vulns !== undefined && !Array.isArray(doc.vulns))
+    )
+      throw new Error('Invalid OSV response');
+    for (const vuln of doc.vulns ?? []) {
+      const advisory = parseAdvisory(vuln, mapped, name);
+      if (advisory) advisories.set(advisory.id, advisory);
+    }
+    // OSV may return only a continuation token when its query time budget runs out.
+    pageToken = doc.next_page_token;
+    if (pageToken === undefined) return { status: 'checked', advisories: [...advisories.values()] };
+    if (typeof pageToken !== 'string' || !pageToken.trim() || tokens.has(pageToken))
+      throw new Error('Invalid OSV pagination token');
+    tokens.add(pageToken);
+  }
+  throw new Error('OSV pagination limit reached');
 }
 
 interface OsvVulnerability {
@@ -63,11 +86,18 @@ interface OsvVulnerability {
   }[];
 }
 
+function canonicalName(ecosystem: string, name: string): string {
+  if (ecosystem === 'PyPI') return name.toLowerCase().replace(/[-_.]+/g, '-');
+  if (ecosystem === 'crates.io') return name.toLowerCase().replace(/_/g, '-');
+  if (ecosystem === 'NuGet') return name.toLowerCase();
+  return name;
+}
+
 function parseAdvisory(
   vuln: OsvVulnerability,
   ecosystem: string,
   name: string
-): SecurityAdvisory[] {
+): SecurityAdvisory | undefined {
   if (
     !vuln ||
     typeof vuln.id !== 'string' ||
@@ -77,15 +107,10 @@ function parseAdvisory(
     (vuln.withdrawn != null && typeof vuln.withdrawn !== 'string')
   )
     throw new Error('Invalid OSV advisory');
-  if (vuln.withdrawn) return [];
+  if (vuln.withdrawn) return undefined;
   if (vuln.affected !== undefined && !Array.isArray(vuln.affected))
     throw new Error('Invalid OSV affected packages');
-  const canonical = (value: string) =>
-    ecosystem === 'PyPI'
-      ? value.toLowerCase().replace(/[-_.]+/g, '-')
-      : ecosystem === 'NuGet'
-        ? value.toLowerCase()
-        : value;
+  const expected = canonicalName(ecosystem, name);
   const matching = (vuln.affected ?? []).filter((entry) => {
     if (
       !entry ||
@@ -95,12 +120,11 @@ function parseAdvisory(
     )
       throw new Error('Invalid OSV affected package');
     return (
-      entry.package?.ecosystem === ecosystem &&
-      typeof entry.package.name === 'string' &&
-      canonical(entry.package.name) === canonical(name)
+      entry.package.ecosystem === ecosystem &&
+      canonicalName(ecosystem, entry.package.name) === expected
     );
   });
-  if (vuln.affected?.length && !matching.length) return [];
+  if (vuln.affected?.length && !matching.length) return undefined;
   const scores = [...(vuln.severity ?? []), ...matching.flatMap((entry) => entry.severity ?? [])];
   if (
     scores.some(
@@ -144,14 +168,12 @@ function parseAdvisory(
     matching.find((entry) => entry.database_specific?.severity)?.database_specific?.severity;
   if (severity !== undefined && typeof severity !== 'string')
     throw new Error('Invalid OSV severity label');
-  return [
-    {
-      id: vuln.id,
-      title: vuln.summary || vuln.details || vuln.id,
-      url: `https://osv.dev/vulnerability/${encodeURIComponent(vuln.id)}`,
-      ...(severity ? { severity } : {}),
-      ...(scores.length ? { scores } : {}),
-      ...(affected.length ? { affected } : {}),
-    },
-  ];
+  return {
+    id: vuln.id,
+    title: vuln.summary || vuln.details || vuln.id,
+    url: `https://osv.dev/vulnerability/${encodeURIComponent(vuln.id)}`,
+    ...(severity ? { severity } : {}),
+    ...(scores.length ? { scores } : {}),
+    ...(affected.length ? { affected } : {}),
+  };
 }

@@ -171,6 +171,14 @@ function npmSelection(
   if (lock.packages) {
     if (importer !== '.' && !lock.packages[importer]) return undefined;
     let location = importer === '.' ? '' : importer;
+    const spec = lock.packages[location]?.[dep.section]?.[name];
+    if (
+      typeof spec === 'string' &&
+      spec.startsWith('npm:') &&
+      spec !== `npm:${dep.name}` &&
+      !spec.startsWith(`npm:${dep.name}@`)
+    )
+      return undefined;
     for (;;) {
       item = lock.packages[`${location ? `${location}/` : ''}node_modules/${name}`];
       if (item || !location) break;
@@ -181,7 +189,9 @@ function npmSelection(
   if (
     !item ||
     item.link ||
-    (dep.alias && item.name !== dep.name) ||
+    // npm omits the name when it matches the installation path. A stale alias
+    // can still occupy that path after the manifest switches to a direct dependency.
+    (item.name === undefined ? name : item.name) !== dep.name ||
     !sourceMatches(item.resolved, source)
   )
     return undefined;

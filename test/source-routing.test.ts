@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { analyze, manifestOf } from '../src/analyzer';
 import { VersionCache } from '../src/cache';
 import { AuditCache } from '../src/audit';
+import { auditCandidate } from '../src/candidateAudit';
 import { createSettings } from './settings';
 import { PyPiClient } from '../src/registries/pypi';
 import { HelmClient } from '../src/registries/helm';
@@ -91,6 +92,125 @@ test('Python project indexes route both package lookup and audit policy to the s
   assert.deepEqual(calls, ['https://private.example/simple/example/']);
   assert.equal(result?.audits[0].result.status, 'unsupported');
   assert.equal(result?.updates[0].latest, '2.0');
+});
+
+const poetryIndex = `[[tool.poetry.source]]
+name = "corp"
+url = "https://private.example/simple/"
+priority = "explicit"`;
+
+for (const auditProvider of ['registry', 'osv'] as const) {
+  test(`Poetry 2 keeps private project dependencies off PyPI and ${auditProvider} audits`, async (t) => {
+    const calls: string[] = [];
+    t.mock.method(globalThis, 'fetch', async (url: string) => {
+      calls.push(url);
+      return Response.json({ versions: ['1.0', '2.0'] });
+    });
+    const text = `[project]
+dependencies = ["Internal_Lib[extra]>=1.0"]
+[project.optional-dependencies]
+test = ["internal-test==1.0"]
+[tool.poetry.dependencies]
+"internal.lib" = { source = "corp" }
+[tool.poetry.dependencies.internal-test]
+source = "corp"
+${poetryIndex}`;
+    const req = request('/virtual/pyproject.toml', text);
+    req.settings = createSettings({
+      auditEnabled: true,
+      auditProvider,
+      python: { indexUrl: auditProvider === 'registry' ? 'https://pypi.org/simple' : '' },
+    });
+    const result = await analyze(req);
+    assert.ok(result);
+    assert.deepEqual(
+      result.updates.map(({ dep, latest }) => [dep.name, dep.line, dep.spec, latest]),
+      [
+        ['Internal_Lib', 1, '>=1.0', '2.0'],
+        ['internal-test', 3, '==1.0', '2.0'],
+      ]
+    );
+    assert.deepEqual(
+      result.audits.map((audit) => audit.result.status),
+      ['unsupported', 'unsupported']
+    );
+    const audit = await auditCandidate(
+      req.fsPath,
+      'python',
+      result.updates[0],
+      '2.0',
+      req.settings,
+      req.auditCache
+    );
+    assert.equal(audit.result.status, 'unsupported');
+    assert.deepEqual(calls.toSorted(), [
+      'https://private.example/simple/internal-lib/',
+      'https://private.example/simple/internal-test/',
+    ]);
+  });
+}
+
+test('an explicit Poetry source applies only to the matching project package', async (t) => {
+  const calls: string[] = [];
+  const queries: unknown[] = [];
+  t.mock.method(globalThis, 'fetch', async (url: string, options: RequestInit) => {
+    if (url === 'https://api.osv.dev/v1/query') {
+      queries.push(JSON.parse(options.body as string));
+      return Response.json({});
+    }
+    calls.push(url);
+    return Response.json({ versions: ['1.0'] });
+  });
+  const text = `[project]
+dependencies = ["internal>=1.0", "public==1.0"]
+[tool.poetry]
+dependencies = { internal.source = "corp" }
+${poetryIndex}`;
+  await analyze({
+    ...request('/virtual/pyproject.toml', text),
+    settings: createSettings({
+      auditEnabled: true,
+      auditProvider: 'osv',
+      python: { indexUrl: 'https://pypi.org/simple' },
+    }),
+  });
+  assert.deepEqual(calls.toSorted(), [
+    'https://private.example/simple/internal/',
+    'https://pypi.org/simple/public/',
+  ]);
+  assert.deepEqual(queries, [{ package: { ecosystem: 'PyPI', name: 'public' }, version: '1.0' }]);
+});
+
+test('Poetry 2 skips ambiguous and unresolved sources before version or OSV requests', async (t) => {
+  const network = t.mock.method(globalThis, 'fetch', () => assert.fail('Unexpected request'));
+  for (const metadata of [
+    'internal = { source = "missing" }',
+    'internal = { source = "corp", markers = "sys_platform == \'linux\'" }',
+    'internal = [{version = "1.0", source = "corp"}, {version = "2.0"}]',
+    'internal = { source = "corp" }\nInternal = { source = "other" }',
+    `internal = { source = "corp" }\n${poetryIndex.replace('private.example', 'other.example')}`,
+    'internal = { path = "../internal" }',
+    `internal = { source = "corp" }
+[tool.uv.sources]
+internal = { index = "public" }
+[[tool.uv.index]]
+name = "public"
+url = "https://pypi.org/simple"`,
+  ]) {
+    const text = `[project]
+dependencies = ["internal>=1.0"]
+[tool.poetry.dependencies]
+${metadata}
+${poetryIndex}`;
+    const result = await analyze({
+      ...request('/virtual/pyproject.toml', text),
+      settings: createSettings({ auditEnabled: true, auditProvider: 'osv' }),
+    });
+    assert.ok(result?.skipped?.length, metadata);
+    assert.equal(result.skipped.length, result.declarations, metadata);
+    assert.equal(result.audits.length, 0, metadata);
+    assert.equal(network.mock.callCount(), 0, metadata);
+  }
 });
 
 test('HTML Python indexes preserve yanks and interpreter requirements', async (t) => {

@@ -1,5 +1,5 @@
 import type { DependencyRef } from '../types';
-import { scanToml, type TomlValue } from './toml';
+import { scanToml, type TomlEntry, type TomlValue } from './toml';
 
 export function tomlField(value: TomlValue, name: string): TomlValue | undefined {
   return value.kind === 'table'
@@ -31,9 +31,59 @@ function indexes(text: string, table: string): Map<string, string | undefined> {
   for (const match of text.matchAll(pattern)) {
     const fields = new Map(scanToml(match[1]).map((entry) => [entry.path.join('.'), entry.value]));
     const name = tomlString(fields.get('name'));
-    if (name) result.set(name, indexUrl(tomlString(fields.get('url'))));
+    if (!name) continue;
+    const key = table === 'tool.poetry.source' ? name.toLowerCase() : name;
+    result.set(key, result.has(key) ? undefined : indexUrl(tomlString(fields.get('url'))));
   }
   return result;
+}
+
+const normalize = (name: string) => name.toLowerCase().replace(/[-_.]+/g, '-');
+const directSources = ['git', 'path', 'url', 'file'];
+
+/** Poetry 2 can put the version in [project] and only the source in [tool.poetry.dependencies]. */
+function poetryDependencies(entries: TomlEntry[]): Map<string, TomlValue[]> {
+  const result = new Map<string, TomlValue[]>();
+  const expanded = new Map<string, TomlEntry[]>();
+  const add = (key: string, value: TomlValue) => {
+    const name = normalize(key);
+    const values = result.get(name) ?? [];
+    values.push(value);
+    result.set(name, values);
+  };
+  const collect = ({ path: [key, ...path], value, line }: TomlEntry) => {
+    if (!key) return;
+    if (!path.length) return add(key, value);
+    // Collect dotted keys and expanded tables just like inline tables.
+    const fields = expanded.get(key) ?? [];
+    fields.push({ path, value, line });
+    expanded.set(key, fields);
+  };
+  for (const { path, value, line } of entries) {
+    if (path[0] !== 'tool' || path[1] !== 'poetry' || path[2] !== 'dependencies') continue;
+    if (path.length > 3) collect({ path: path.slice(3), value, line });
+    else if (value.kind === 'table') {
+      for (const entry of value.entries) collect(entry);
+    }
+  }
+  for (const [key, fields] of expanded)
+    add(key, { kind: 'table', entries: fields, line: fields[0].line });
+  return result;
+}
+
+function ambiguousPoetrySource(value: TomlValue): boolean {
+  if (value.kind === 'array')
+    return value.items.some((item) =>
+      ['source', ...directSources].some((key) => tomlField(item, key))
+    );
+  if (value.kind !== 'table') return false;
+  const sources = value.entries.filter((entry) => entry.path[0] === 'source');
+  if (!sources.length) return false;
+  return (
+    sources.length !== 1 ||
+    !tomlString(tomlField(value, 'source')) ||
+    ['markers', 'python', 'platform'].some((key) => tomlField(value, key))
+  );
 }
 
 /** Keep source identity even when the source is unsupported, for the check summary. */
@@ -46,7 +96,7 @@ export function pythonSources(
   const uv = indexes(text, 'tool.uv.index');
   const poetry = indexes(text, 'tool.poetry.source');
   const pip = indexes(text, 'source');
-  const normalize = (name: string) => name.toLowerCase().replace(/[-_.]+/g, '-');
+  const poetryDeps = poetryDependencies(entries);
   return deps.map((dep) => {
     const name = normalize(dep.name);
     const sourceEntry = entries.find(
@@ -54,14 +104,32 @@ export function pythonSources(
         entry.path.slice(0, 3).join('.') === 'tool.uv.sources' &&
         normalize(entry.path[3] ?? '') === name
     );
-    const inline = entries.find(
-      (entry) =>
-        normalize(entry.path.at(-1) ?? '') === name &&
-        entry.path.slice(0, -1).join('.') === dep.section
-    )?.value;
+    const metadata =
+      dep.section === 'project.dependencies' ||
+      dep.section.startsWith('project.optional-dependencies.') ||
+      dep.section === 'tool.poetry.dependencies'
+        ? poetryDeps.get(name)
+        : undefined;
+    const inline =
+      metadata?.[0] ??
+      entries.find(
+        (entry) =>
+          normalize(entry.path.at(-1) ?? '') === name &&
+          entry.path.slice(0, -1).join('.') === dep.section
+      )?.value;
+    const isPoetry = !!metadata || dep.section.startsWith('tool.poetry.');
+    const selector = inline && tomlField(inline, kind === 'pipfile' ? 'index' : 'source');
+    const selected = tomlString(selector);
     let source: string | undefined;
     let reason: string | undefined;
-    if (kind === 'pyproject' && sourceEntry) {
+    if (
+      isPoetry &&
+      ((metadata && metadata.length > 1) || (inline && ambiguousPoetrySource(inline)))
+    ) {
+      reason = 'Ambiguous or conditional Poetry source';
+    } else if (inline && directSources.some((key) => tomlField(inline, key))) {
+      reason = 'Dependency uses a path, Git, or URL source';
+    } else if (kind === 'pyproject' && sourceEntry) {
       const value = sourceEntry.value;
       const index = tomlString(tomlField(value, 'index'));
       if (
@@ -74,31 +142,23 @@ export function pythonSources(
       } else if (index) {
         source = uv.get(index);
         if (!source) reason = `Unresolved uv index: ${index}`;
+        else if (isPoetry && selected && poetry.get(selected.toLowerCase()) !== source)
+          reason = 'Conflicting uv and Poetry sources';
       } else reason = 'uv dependency uses a workspace, path, Git, or URL source';
-    } else if (
-      inline?.kind === 'table' &&
-      ['git', 'path', 'url', 'file'].some((key) => tomlField(inline, key))
-    ) {
-      reason = 'Dependency uses a path, Git, or URL source';
     } else {
-      const selected =
-        inline && tomlString(tomlField(inline, kind === 'pipfile' ? 'index' : 'source'));
-      const configured =
-        kind === 'pipfile' ? pip : dep.section.startsWith('tool.poetry') ? poetry : uv;
+      const configured = kind === 'pipfile' ? pip : isPoetry ? poetry : uv;
       if (selected) {
-        source = configured.get(selected);
+        source = configured.get(isPoetry ? selected.toLowerCase() : selected);
         if (!source) reason = `Unresolved package index: ${selected}`;
       } else if (configured.size === 1) {
         // Explicit-only uv/Poetry repositories must not change the default source.
         const explicit =
           kind === 'pyproject' &&
-          (dep.section.startsWith('tool.poetry')
+          (isPoetry
             ? /priority\s*=\s*["']explicit["']/.test(text)
             : /explicit\s*=\s*true/.test(text));
         const supplemental =
-          kind === 'pyproject' &&
-          dep.section.startsWith('tool.poetry') &&
-          /priority\s*=\s*["']supplemental["']/.test(text);
+          kind === 'pyproject' && isPoetry && /priority\s*=\s*["']supplemental["']/.test(text);
         if (supplemental) reason = 'Poetry supplemental index requires package source resolution';
         else if (!explicit) {
           source = [...configured.values()][0];
@@ -107,7 +167,12 @@ export function pythonSources(
       } else if (configured.size > 1)
         reason = 'Multiple package indexes require an explicit source';
     }
-    return { ...dep, ...(source ? { source } : {}), ...(reason ? { skipReason: reason } : {}) };
+    return {
+      ...dep,
+      ...(source ? { source } : {}),
+      ...(isPoetry && selected && source ? { sourcePinned: true } : {}),
+      ...(reason ? { skipReason: reason } : {}),
+    };
   });
 }
 

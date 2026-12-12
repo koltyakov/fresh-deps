@@ -4,6 +4,7 @@ import { lookupFor } from './lookups';
 import { schemeFor, semverScheme } from './schemes';
 import type { Settings } from './settings';
 import type { DependencyAudit, DependencyUpdate, Ecosystem } from './types';
+import { normalizeGoVersion } from './versions';
 
 export function candidateVersions(update: DependencyUpdate): string[] {
   return [
@@ -39,12 +40,14 @@ export async function auditCandidate(
     update.alternatePath && version === update.latest
       ? { ...dep, name: update.alternatePath }
       : dep;
+  const auditVersion = effective === 'go' ? normalizeGoVersion(version) : version;
   const fetch = lookup && auditFetcher(candidateDep, effective, lookup, settings);
-  const key = lookup && `${lookup.key(candidateDep)}|audit|${version}|${settings.auditProvider}`;
+  const key =
+    lookup && `${lookup.key(candidateDep)}|audit|${auditVersion}|${settings.auditProvider}`;
   const cached = key && cache.get(key, settings.cacheDurationMinutes * 60_000);
   const result =
     fetch && key
-      ? cached || (await cache.resolve(key, () => fetch(candidateDep, version), signal))
+      ? cached || (await cache.resolve(key, () => fetch(candidateDep, auditVersion), signal))
       : { status: 'unsupported' as const };
   signal?.throwIfAborted();
   return {

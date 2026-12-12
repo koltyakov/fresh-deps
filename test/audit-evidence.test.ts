@@ -77,6 +77,80 @@ test('OSV filters withdrawn and unrelated packages and canonicalizes Python name
   assert.equal(result.advisories[0].severity, undefined);
 });
 
+test('OSV follows token-only pages and caches the complete set of advisories', async (t) => {
+  const cache = new AuditCache();
+  const calls: unknown[] = [];
+  const pages = [
+    { next_page_token: 'second' },
+    { vulns: [{ id: 'A' }], next_page_token: 'third' },
+    { vulns: [{ id: 'A' }, { id: 'B' }] },
+  ];
+  t.mock.method(globalThis, 'fetch', async (_url: string, options: RequestInit) => {
+    assert.equal(cache.get('audit', 60_000), undefined);
+    calls.push(JSON.parse(options.body as string));
+    return Response.json(pages.shift());
+  });
+  const result = await cache.resolve('audit', () => osvAudit('npm', 'example', '1.0.0', 1000));
+  const query = { package: { ecosystem: 'npm', name: 'example' }, version: '1.0.0' };
+  assert.deepEqual(calls, [
+    query,
+    { ...query, page_token: 'second' },
+    { ...query, page_token: 'third' },
+  ]);
+  assert.equal(result.status, 'checked');
+  assert.deepEqual(
+    result.advisories.map((advisory) => advisory.id),
+    ['A', 'B']
+  );
+  assert.deepEqual(cache.get('audit', 60_000), result);
+});
+
+test('OSV fails at the page limit instead of caching an incomplete audit as clean', async (t) => {
+  const cache = new AuditCache();
+  let count = 0;
+  t.mock.method(globalThis, 'fetch', async () =>
+    Response.json({ next_page_token: `page-${++count}` })
+  );
+  const result = await cache.resolve('audit', () => osvAudit('npm', 'example', '1.0.0', 1000));
+  assert.equal(count, 10);
+  assert.equal(result.status, 'failed');
+  assert.match(result.error, /pagination limit/);
+  assert.equal(cache.get('audit', 60_000)?.status, 'failed');
+});
+
+test('OSV rejects repeated or malformed tokens and failed follow-up pages', async (t) => {
+  for (const next of ['repeat', '', 1, null, undefined]) {
+    let count = 0;
+    t.mock.method(globalThis, 'fetch', async () => {
+      if (++count === 1) return Response.json({ vulns: [{ id: 'A' }], next_page_token: 'repeat' });
+      return next === undefined
+        ? new Response(null, { status: 503 })
+        : Response.json({ next_page_token: next });
+    });
+    await assert.rejects(osvAudit('npm', 'example', '1.0.0', 1000), /pagination token|503/);
+    assert.equal(count, 2);
+  }
+});
+
+test('OSV matches crates.io case and hyphen/underscore variants without merging distinct names', async (t) => {
+  t.mock.method(globalThis, 'fetch', async () =>
+    Response.json({
+      vulns: ['example-lib', 'EXAMPLE_LIB', 'example--lib', 'example.lib', 'other-lib'].map(
+        (name) => ({
+          id: name,
+          affected: [{ package: { ecosystem: 'crates.io', name } }],
+        })
+      ),
+    })
+  );
+  const result = await osvAudit('rust', 'Example_Lib', '1.0.0', 1000);
+  assert.equal(result.status, 'checked');
+  assert.deepEqual(
+    result.advisories.map((advisory) => advisory.id),
+    ['example-lib', 'EXAMPLE_LIB']
+  );
+});
+
 test('OSV malformed evidence fails rather than reporting a clean audit', async (t) => {
   for (const vuln of [
     null,

@@ -38,6 +38,8 @@ export interface DependencyRef {
   githubRepository?: string;
   /** Explicit registry or channel selected by the manifest. */
   source?: string;
+  /** A per-package source constraint takes precedence over a configured default index. */
+  sourcePinned?: boolean;
   /** A declaration routed through another ecosystem, such as Conda's pip entries. */
   ecosystem?: Ecosystem;
   /** Source or syntax cannot be resolved without guessing. Never fetch this reference. */
@@ -119,6 +121,8 @@ export interface RegistryVersions {
   /** Package path the versions came from, when it differs from the declared one
    *  (a Go module that moved to a /vN suffix). */
   path?: string;
+  /** Each Go major can have its own module path. Keys are normalized versions. */
+  goReleases?: Record<string, { path: string; raw: string; meta: PackageMeta }>;
   /** Whatever the lookup happened to learn about the package along the way. */
   meta?: PackageMeta;
   /** Runtime requirements keyed by release; absent metadata means unknown compatibility. */

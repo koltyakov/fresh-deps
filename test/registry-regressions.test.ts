@@ -8,6 +8,11 @@ import { MavenClient } from '../src/registries/maven';
 import { NugetClient } from '../src/registries/nuget';
 import { schemeFor } from '../src/schemes';
 import { computeUpdate } from '../src/versions';
+import { analyze } from '../src/analyzer';
+import { AuditCache } from '../src/audit';
+import { VersionCache } from '../src/cache';
+import { auditCandidate } from '../src/candidateAudit';
+import { createSettings } from './settings';
 
 let network: Mock<typeof fetch>;
 
@@ -60,6 +65,101 @@ test('Go retains the current module release when a newer major path exists', asy
   assert.equal(update?.sameMajor, 'v1.9.0');
   assert.equal(update?.latestRaw, 'v2.3.0');
   assert.equal(update?.alternatePath, 'example.com/module/v2');
+});
+
+function goAuditRequest(
+  t: TestContext,
+  modulePath: string,
+  releases: Record<string, { Version: string; Time?: string }>
+) {
+  goEnvironment(t, undefined, 'none');
+  const queries: unknown[] = [];
+  t.mock.method(globalThis, 'fetch', async (url: string, options: RequestInit) => {
+    if (url === 'https://api.osv.dev/v1/query') {
+      queries.push(JSON.parse(options.body as string));
+      return Response.json({});
+    }
+    if (url.endsWith(`/${modulePath}/@v/v1.0.0.info`)) return Response.json({ Version: 'v1.0.0' });
+    const path = new URL(url).pathname.slice(1).replace(/\/@latest$/, '');
+    return releases[path] ? Response.json(releases[path]) : new Response(null, { status: 404 });
+  });
+  const req = {
+    fsPath: '/project/go.mod',
+    text: `require ${modulePath} v1.0.0`,
+    settings: createSettings({
+      includePrerelease: true,
+      auditEnabled: true,
+      auditProvider: 'osv',
+      go: { proxy: 'https://proxy.golang.org', checkMajorVersions: true },
+    }),
+    cache: new VersionCache(60_000),
+    auditCache: new AuditCache(),
+    allowNetwork: true,
+  };
+  return { req, queries };
+}
+
+test('Go prerelease selection audits each release under its own module path', async (t) => {
+  const { req, queries } = goAuditRequest(t, 'example.com/module', {
+    'example.com/module': { Version: 'v1.9.0' },
+    'example.com/module/v2': { Version: 'v2.0.0' },
+  });
+  const update = (await analyze(req))?.updates[0];
+  assert.ok(update);
+  assert.equal(update.latest, '2.0.0');
+  assert.equal(update.latestRaw, 'v2.0.0');
+  assert.equal(update.alternatePath, 'example.com/module/v2');
+  assert.equal(update.sameMajor, 'v1.9.0');
+  await auditCandidate(req.fsPath, 'go', update, update.latest, req.settings, req.auditCache);
+  await auditCandidate(req.fsPath, 'go', update, update.sameMajor, req.settings, req.auditCache);
+  assert.deepEqual(queries, [
+    { package: { ecosystem: 'Go', name: 'example.com/module' }, version: '1.0.0' },
+    { package: { ecosystem: 'Go', name: 'example.com/module/v2' }, version: '2.0.0' },
+    { package: { ecosystem: 'Go', name: 'example.com/module' }, version: '1.9.0' },
+  ]);
+});
+
+test('Go +incompatible tags stay on the original module path', async (t) => {
+  const { req, queries } = goAuditRequest(t, 'example.com/legacy', {
+    'example.com/legacy': { Version: 'v2.0.0+incompatible' },
+  });
+  const update = (await analyze(req))?.updates[0];
+  assert.ok(update);
+  assert.equal(update.latest, '2.0.0');
+  assert.equal(update.latestRaw, 'v2.0.0+incompatible');
+  assert.equal(update.alternatePath, undefined);
+  await auditCandidate(req.fsPath, 'go', update, update.latest, req.settings, req.auditCache);
+  assert.deepEqual(queries.at(-1), {
+    package: { ecosystem: 'Go', name: 'example.com/legacy' },
+    version: '2.0.0',
+  });
+});
+
+test('Go keeps gopkg.in paths and release metadata when policy filters a newer prerelease', async (t) => {
+  const { req, queries } = goAuditRequest(t, 'gopkg.in/demo.v1', {
+    'gopkg.in/demo.v1': { Version: 'v1.0.0' },
+    'gopkg.in/demo.v2': { Version: 'v2.1.0', Time: '2026-01-01T00:00:00Z' },
+    'gopkg.in/demo.v3': { Version: 'v3.0.0-rc.1', Time: '2026-02-01T00:00:00Z' },
+  });
+  const preview = (await analyze(req))?.updates[0];
+  assert.ok(preview);
+  assert.equal(preview.latest, '3.0.0-rc.1');
+  assert.equal(preview.alternatePath, 'gopkg.in/demo.v3');
+  await auditCandidate(req.fsPath, 'go', preview, preview.latest, req.settings, req.auditCache);
+
+  req.settings.prereleasePolicy = 'never';
+  const stable = (await analyze({ ...req, allowNetwork: false }))?.updates[0];
+  assert.ok(stable);
+  assert.equal(stable.latest, '2.1.0');
+  assert.equal(stable.latestRaw, 'v2.1.0');
+  assert.equal(stable.alternatePath, 'gopkg.in/demo.v2');
+  assert.equal(stable.meta?.latestPublishedAt, '2026-01-01T00:00:00Z');
+  await auditCandidate(req.fsPath, 'go', stable, stable.latest, req.settings, req.auditCache);
+  assert.deepEqual(queries, [
+    { package: { ecosystem: 'Go', name: 'gopkg.in/demo.v1' }, version: '1.0.0' },
+    { package: { ecosystem: 'Go', name: 'gopkg.in/demo.v3' }, version: '3.0.0-rc.1' },
+    { package: { ecosystem: 'Go', name: 'gopkg.in/demo.v2' }, version: '2.1.0' },
+  ]);
 });
 
 for (const failure of ['timeout', 'server error', 'missing'] as const) {

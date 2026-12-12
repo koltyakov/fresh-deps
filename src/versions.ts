@@ -153,7 +153,7 @@ export function computeUpdate(
     return undefined;
   }
 
-  const latest = opts.ignoreMajorUpdates
+  const selected = opts.ignoreMajorUpdates
     ? scheme.max(
         [...(versions.all ?? []), ...(versions.latest ? [versions.latest] : [])].filter(
           (version) => scheme.isVersion(version) && scheme.classify(current, version) !== 'major'
@@ -161,6 +161,8 @@ export function computeUpdate(
         opts
       )
     : pickLatest(versions, opts);
+  // Older Go cache entries list raw tags (v2.0.0) alongside a normalized latest (2.0.0).
+  const latest = versions.path && selected ? normalizeGoVersion(selected) : selected;
   const revisionChanged =
     !!dep.revision && !!versions.revision && dep.revision !== versions.revision;
   if (
@@ -194,17 +196,16 @@ export function computeUpdate(
     inRange,
   };
 
-  if (versions.latestRaw && latest === versions.latest) {
-    update.latestRaw = versions.latestRaw;
-  }
-
-  if (versions.meta) {
-    update.meta = versions.meta;
-  }
-
-  if (versions.path && versions.path !== dep.name && latest === versions.latest) {
-    update.alternatePath = versions.path;
-  }
+  const release = versions.goReleases?.[latest];
+  const isLatest = versions.path
+    ? normalizeGoVersion(versions.latestRaw ?? versions.latest ?? '') === latest
+    : latest === versions.latest;
+  const raw = release?.raw ?? (isLatest ? versions.latestRaw : undefined);
+  const path = release?.path ?? (isLatest ? versions.path : undefined);
+  const meta = release?.meta ?? versions.meta;
+  if (raw) update.latestRaw = raw;
+  if (path && path !== dep.name) update.alternatePath = path;
+  if (meta) update.meta = meta;
 
   if (opts.showSatisfyingUpdates && versions.all?.length && update.kind === 'major') {
     const best = scheme.max(
@@ -214,7 +215,7 @@ export function computeUpdate(
       opts
     );
     if (best && scheme.compare(best, current) > 0 && scheme.compare(best, latest) < 0) {
-      update.sameMajor = best;
+      update.sameMajor = versions.goReleases?.[best]?.raw ?? best;
     }
   }
 

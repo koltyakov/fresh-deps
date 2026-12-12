@@ -10,7 +10,12 @@ export function pythonLookup(settings: Settings): Lookup {
   });
   const clients = new Map<string, PyPiClient>();
   const clientFor = (dep: DependencyRef): PyPiClient => {
-    if (!dep.source || settings.python.indexUrl) return client;
+    if (
+      !dep.source ||
+      (settings.python.indexUrl && !dep.sourcePinned) ||
+      dep.source === client.index
+    )
+      return client;
     let scoped = clients.get(dep.source);
     if (!scoped) {
       scoped = new PyPiClient({ indexOverride: dep.source, timeoutMs: settings.requestTimeoutMs });

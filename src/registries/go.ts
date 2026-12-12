@@ -44,50 +44,40 @@ export class GoClient {
       return { error: 'not found' };
     }
 
-    let best: RegistryVersions = {
-      latest: base.version,
-      all: [base.raw],
-      latestRaw: base.raw,
-      path: modulePath,
-      meta: base.meta,
+    const releases = [base];
+    if (this.options.checkMajorVersions) {
+      const layout = majorLayout(modulePath);
+      const startMajor = Math.max(semver.major(base.version), layout.major, 1);
+      let misses = 0;
+      for (let major = startMajor + 1; major <= startMajor + MAX_MAJOR_PROBES; major++) {
+        let candidate: Resolved | undefined;
+        try {
+          candidate = await this.latestOf(layout.pathFor(major));
+        } catch {
+          // Major-path discovery is optional. Keep releases already found if a
+          // speculative request times out or the proxy fails.
+          break;
+        }
+        if (!candidate || semver.major(candidate.version) !== major) {
+          if (++misses >= MAX_CONSECUTIVE_MISSES) break;
+          continue;
+        }
+        misses = 0;
+        releases.push(candidate);
+      }
+    }
+
+    const best = releases.at(-1)!;
+    return {
+      latest: best.version,
+      all: releases.map((release) => release.version),
+      latestRaw: best.raw,
+      path: best.path,
+      meta: best.meta,
+      goReleases: Object.fromEntries(releases.map(({ version, ...info }) => [version, info])),
       availabilityLatest: base.version,
       published: [base.raw],
     };
-    if (!this.options.checkMajorVersions) {
-      return best;
-    }
-
-    const layout = majorLayout(modulePath);
-    const startMajor = Math.max(semver.major(base.version) || 0, layout.major, 1);
-    let misses = 0;
-    for (let major = startMajor + 1; major <= startMajor + MAX_MAJOR_PROBES; major++) {
-      const candidatePath = layout.pathFor(major);
-      let candidate: Resolved | undefined;
-      try {
-        candidate = await this.latestOf(candidatePath);
-      } catch {
-        // Major-path discovery is optional. Keep releases already found if a
-        // speculative request times out or the proxy fails.
-        break;
-      }
-      if (!candidate) {
-        if (++misses >= MAX_CONSECUTIVE_MISSES) {
-          break;
-        }
-        continue;
-      }
-      misses = 0;
-      best = {
-        latest: candidate.version,
-        all: [...best.all!, candidate.raw],
-        latestRaw: candidate.raw,
-        path: candidatePath,
-        meta: candidate.meta,
-        availabilityLatest: base.version,
-        published: [base.raw],
-      };
-    }
-    return best;
   }
 
   /**
@@ -136,11 +126,11 @@ export class GoClient {
     }
     // `+incompatible` is dropped for comparison but kept for display, since it is
     // part of the version string that has to be written into go.mod.
-    const version = info.Version.replace(/^v/, '').replace(/\+incompatible$/, '');
-    if (!semver.valid(version, { loose: true })) {
+    const version = semver.valid(info.Version, { loose: true });
+    if (!version) {
       return undefined;
     }
-    return { version, raw: info.Version, meta: metaOf(info) };
+    return { path: modulePath, version, raw: info.Version, meta: metaOf(info) };
   }
 }
 
@@ -204,11 +194,8 @@ export function matchesPrefixPatterns(patterns: string, modulePath: string): boo
   });
 }
 
-/**
- * The module proxy expects uppercase letters to be escaped as `!` plus the
- * lowercase letter, so that paths stay unambiguous on case-insensitive systems.
- */
 interface Resolved {
+  path: string;
   version: string;
   raw: string;
   meta: PackageMeta;
@@ -229,6 +216,7 @@ export function metaOf(info: LatestInfo): PackageMeta {
   return meta;
 }
 
+/** The Go proxy escapes uppercase letters to avoid case-insensitive path collisions. */
 export function escapeModulePath(modulePath: string): string {
   return modulePath.replace(/[A-Z]/g, (c) => `!${c.toLowerCase()}`);
 }

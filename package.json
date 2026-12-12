@@ -1,7 +1,7 @@
 {
   "name": "fresh-deps",
   "displayName": "Dependency Update Checker",
-  "version": "0.7.4",
+  "version": "0.7.5",
   "description": "Highlights dependencies that have newer versions available, inline in your manifest files.",
   "categories": [
     "Linters",
@@ -60,26 +60,26 @@
     "vscode:install": "node scripts/vscode-install.mjs"
   },
   "dependencies": {
-    "minimatch": "11.0.9",
+    "minimatch": "11.0.12",
     "semver": "7.8.6",
     "yaml": "2.9.1"
   },
   "devDependencies": {
     "@types/markdown-it": "14.2.0",
-    "@types/node": "26.6.11",
+    "@types/node": "26.6.12",
     "@types/semver": "7.8.0",
     "@types/vscode": "1.107.0",
     "@vscode/vsce": "4.1.1",
     "esbuild": "0.28.2",
     "markdown-it": "15.0.3",
-    "oxfmt": "0.80.0",
-    "oxlint": "1.95.0",
+    "oxfmt": "0.82.0",
+    "oxlint": "1.97.0",
     "oxlint-tsgolint": "7.0.2009",
     "typescript": "7.0.2"
   },
   "overrides": {
     "@azure/identity": {
-      "@azure/msal-node": "7.2.3"
+      "@azure/msal-node": "7.2.4"
     },
     "@vscode/vsce": {
       "minimatch": "$minimatch"
@@ -670,7 +670,7 @@
     "vscode": "^1.107.0"
   },
   "volta": {
-    "node": "24.22.3",
+    "node": "24.24.0",
     "npm": "12.2.3"
   },
   "allowScripts": {

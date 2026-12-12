@@ -5,6 +5,7 @@ import { applyLockfile } from '../src/lockfiles';
 import { analyze } from '../src/analyzer';
 import { VersionCache } from '../src/cache';
 import { AuditCache } from '../src/audit';
+import { auditCandidate } from '../src/candidateAudit';
 import { createSettings } from './settings';
 import projectFiles = require('../src/projectFiles');
 
@@ -110,6 +111,85 @@ test('npm selections stay attached to declarations and matching registries', (t)
       .resolvedVersion,
     undefined
   );
+});
+
+test('npm uses the installation name only when the lock entry has no explicit name', (t) => {
+  files(t, {
+    'package-lock.json': JSON.stringify({
+      lockfileVersion: 3,
+      packages: {
+        '': { dependencies: { stale: 'npm:other@^1.0.0' } },
+        'node_modules/stale': { version: '1.2.0' },
+        'node_modules/renamed': { name: 'other', version: '1.3.0' },
+        'node_modules/normal': { version: '1.4.0' },
+        'node_modules/named': { name: 'named', version: '1.5.0' },
+      },
+    }),
+  });
+  const deps = ['stale', 'renamed', 'normal', 'named'].map((name) => ({
+    ...dep,
+    name,
+    spec: '^1.0.0',
+  }));
+  assert.deepEqual(
+    applyLockfile('/project/package.json', 'npm', deps).map((entry) => entry.resolvedVersion),
+    [undefined, undefined, '1.4.0', '1.5.0']
+  );
+});
+
+test('a stale npm alias cannot set the update or audit baseline of a direct dependency', async (t) => {
+  const text = JSON.stringify({ dependencies: { widget: '^1.0.0' } });
+  files(t, {
+    'package.json': text,
+    'package-lock.json': JSON.stringify({
+      lockfileVersion: 3,
+      packages: {
+        '': { dependencies: { widget: 'npm:different@^1.0.0' } },
+        'node_modules/widget': {
+          name: 'different',
+          version: '1.8.0',
+          resolved: 'https://registry.npmjs.org/different/-/different-1.8.0.tgz',
+        },
+      },
+    }),
+  });
+  const audits: unknown[] = [];
+  t.mock.method(globalThis, 'fetch', async (url: string, options: RequestInit) => {
+    if (url === 'https://api.osv.dev/v1/query') {
+      audits.push(JSON.parse(options.body as string));
+      return Response.json({});
+    }
+    assert.match(url, /^https:\/\/registry\.npmjs\.org\/widget(\/latest)?$/);
+    return Response.json(
+      url.endsWith('/latest') ? { version: '1.5.0' } : { versions: { '1.0.0': {}, '1.5.0': {} } }
+    );
+  });
+  const req = {
+    fsPath: '/project/package.json',
+    text,
+    settings: createSettings({
+      useLockfiles: true,
+      npm: { registry: 'https://registry.npmjs.org' },
+      auditEnabled: true,
+      auditProvider: 'osv',
+    }),
+    cache: new VersionCache(60_000),
+    auditCache: new AuditCache(),
+    allowNetwork: true,
+  };
+  const result = await analyze(req);
+  const update = result?.updates[0];
+  assert.ok(update);
+  assert.equal(update.dep.resolvedVersion, undefined);
+  assert.ok(update.dep.baselineUnavailable);
+  assert.equal(update.current, '1.0.0');
+  assert.equal(update.latest, '1.5.0');
+  assert.equal(result?.audits[0].baseline, true);
+  await auditCandidate(req.fsPath, 'npm', update, update.latest, req.settings, req.auditCache);
+  assert.deepEqual(audits, [
+    { package: { ecosystem: 'npm', name: 'widget' }, version: '1.0.0' },
+    { package: { ecosystem: 'npm', name: 'widget' }, version: '1.5.0' },
+  ]);
 });
 
 test('Dart hosted locks require the same hosted registry', (t) => {

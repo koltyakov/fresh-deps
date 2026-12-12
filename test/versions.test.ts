@@ -141,6 +141,17 @@ test('computeUpdate carries a moved Go import path', () => {
   assert.strictEqual(update.kind, 'major');
 });
 
+test('Go cache entries with raw version lists retain the normalized major target', () => {
+  const update = computeUpdate(
+    { ...dep('v1.0.0', 'example.org/pkg'), section: 'require' },
+    { latest: '2.0.0', latestRaw: 'v2.0.0', path: 'example.org/pkg/v2', all: ['v1.0.0', 'v2.0.0'] },
+    { ...OPTS, includePrerelease: true }
+  );
+  assert.equal(update?.latest, '2.0.0');
+  assert.equal(update?.latestRaw, 'v2.0.0');
+  assert.equal(update?.alternatePath, 'example.org/pkg/v2');
+});
+
 test('needsFullVersionList only asks for the full list when it can add something', () => {
   assert.ok(needsFullVersionList('^4.17.0', '5.0.0', OPTS));
   assert.ok(!needsFullVersionList('^4.17.0', '4.18.0', OPTS));

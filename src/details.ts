@@ -110,7 +110,7 @@ export class DependencyHoverProvider implements vscode.HoverProvider {
 
   async provideHover(
     document: vscode.TextDocument,
-    position: vscode.Position,
+    position: Pick<vscode.Position, 'line' | 'character'>,
     token: vscode.CancellationToken
   ): Promise<vscode.Hover | undefined> {
     const result = this.resultFor(document.uri);

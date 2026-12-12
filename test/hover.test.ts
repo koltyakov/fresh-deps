@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import type { CancellationToken, Position, TextDocument } from 'vscode';
+import type { CancellationToken, TextDocument } from 'vscode';
 import type { AnalyzeResult } from '../src/analyzer';
 import type { Settings } from '../src/config';
 import type * as details from '../src/details';
@@ -368,31 +368,23 @@ test('declaration and inline hint both resolve publication dates', async () => {
     } as unknown as details.DetailsResolver
   );
   for (const character of [5, text.length]) {
-    const hover = (await provider.provideHover(
-      document,
-      { line: 0, character } as Position,
-      { isCancellationRequested: false } as CancellationToken
-    )) as unknown as Hover;
+    const hover = (await provider.provideHover(document, { line: 0, character }, {
+      isCancellationRequested: false,
+    } as CancellationToken)) as unknown as Hover;
     assert.match(hover.contents[0].value, /Declared \| `1\.120\.0` .*published/);
     assert.match(hover.contents[0].value, /Latest \| `1\.136\.0` .*published/);
     assert.match(hover.contents[0].value, /2026/);
   }
   assert.equal(calls, 2);
   assert.equal(
-    await provider.provideHover(
-      document,
-      { line: 0, character: 0 } as Position,
-      {} as CancellationToken
-    ),
+    await provider.provideHover(document, { line: 0, character: 0 }, {} as CancellationToken),
     undefined
   );
   assert.equal(calls, 2);
   assert.equal(
-    await provider.provideHover(
-      document,
-      { line: 0, character: 5 } as Position,
-      { isCancellationRequested: true } as CancellationToken
-    ),
+    await provider.provideHover(document, { line: 0, character: 5 }, {
+      isCancellationRequested: true,
+    } as CancellationToken),
     undefined
   );
 });
@@ -434,7 +426,7 @@ test('Deno multiline import aliases retain hovers on the specifier line', async 
     () => ({}) as Settings,
     { resolve: async () => ({}) } as unknown as details.DetailsResolver
   );
-  const position = { line: 0, character: 5 } as Position;
+  const position = { line: 0, character: 5 };
   const token = { isCancellationRequested: false } as CancellationToken;
   assert.ok(await provider.provideHover(document, position, token));
   text = '    "jsr:@std/path@1.0.0",';
@@ -481,7 +473,7 @@ for (const [ecosystem, name, text] of [
     );
     const hover = (await provider.provideHover(
       document,
-      { line: 0, character: text.length } as Position,
+      { line: 0, character: text.length },
       {} as CancellationToken
     )) as unknown as Hover;
     assert.match(hover.contents[0].value, /Version not found/);
@@ -563,7 +555,7 @@ test('audit-only declarations show advisories without resolving update details',
   for (const character of [5, text.length]) {
     const hover = (await provider.provideHover(
       document,
-      { line: 0, character } as Position,
+      { line: 0, character },
       {} as CancellationToken
     )) as unknown as Hover;
     assert.match(hover.contents[0].value, /GHSA-test: Unsafe input/);

@@ -1,6 +1,6 @@
 import test, { type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
-import type { Uri } from 'vscode';
+import { Disposable, FileUri } from './vscode';
 import type { AnalyzeResult } from '../src/analyzer';
 import { AuditCache } from '../src/audit';
 import { createSettings } from './settings';
@@ -36,6 +36,7 @@ function setup(t: TestContext) {
   let mutateAfterPick = () => {};
   let cancelled = false;
   const vscode = {
+    Disposable,
     commands: {
       registerCommand: (name: string, work: typeof command) => {
         assert.equal(name, 'freshDeps.auditCandidate');
@@ -47,7 +48,7 @@ function setup(t: TestContext) {
     window: {
       activeTextEditor: {
         document: {
-          uri: { fsPath: '/repo/package.json', toString: () => 'file:///repo/package.json' } as Uri,
+          uri: new FileUri('/repo/package.json'),
           getText: () => text,
         },
       },

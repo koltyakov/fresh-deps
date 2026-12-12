@@ -46,10 +46,5 @@ export function registerReportCommand(): vscode.Disposable {
       }
     )
   );
-  return {
-    dispose: () => {
-      commands.forEach((command) => command.dispose());
-      documents.dispose();
-    },
-  };
+  return vscode.Disposable.from(...commands, documents);
 }

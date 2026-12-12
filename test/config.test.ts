@@ -1,9 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import type * as vscode from 'vscode';
 import manifest from '../package.json';
 import { readSettingsFrom } from '../src/settings';
 import { configurationProperties, createSettings } from './settings';
-import type { Uri } from 'vscode';
+import { FileUri } from './vscode';
 import type * as config from '../src/config';
 
 test('inline enablement is registered as a resource-scoped setting', () => {
@@ -19,18 +20,19 @@ test('VS Code settings reads retain the requested resource scope and effective v
     _load: (id: string, parent: NodeModule | null | undefined, isMain?: boolean) => unknown;
   };
   const load = Module._load;
-  const scope = { scheme: 'file', fsPath: '/workspace/package.json' } as Uri;
+  const manifestPath = '/workspace/package.json';
   const scopes: unknown[] = [];
   Module._load = function (id, ...args) {
     if (id !== 'vscode') return load.call(this, id, ...args);
     return {
+      Uri: { file: (path: string) => new FileUri(path) },
       workspace: {
-        getConfiguration: (section: string, resource: unknown) => {
+        getConfiguration: (section: string, resource: FileUri | null) => {
           assert.equal(section, 'freshDeps');
           scopes.push(resource);
           return {
             get: (key: string) =>
-              key === 'npm.registry' && resource === scope
+              key === 'npm.registry' && resource?.fsPath === manifestPath
                 ? 'https://workspace.example'
                 : configurationProperties[`freshDeps.${key}`]?.default,
           };
@@ -40,6 +42,8 @@ test('VS Code settings reads retain the requested resource scope and effective v
   };
   const modulePath = require.resolve('../src/config');
   try {
+    const { Uri } = require('vscode') as typeof vscode;
+    const scope = Uri.file(manifestPath);
     const { readSettings } = require('../src/config') as typeof config;
     assert.equal(readSettings(scope).npm.registry, 'https://workspace.example');
     assert.equal(readSettings().npm.registry, '');

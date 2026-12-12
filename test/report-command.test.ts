@@ -3,21 +3,17 @@ import assert from 'node:assert/strict';
 import { mkdtemp, mkdir, readdir, readFile, writeFile, rm, symlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, relative, sep } from 'node:path';
-import { pathToFileURL } from 'node:url';
+import type * as vscodeApi from 'vscode';
 import { createSettings } from './settings';
+import { Disposable, FileUri } from './vscode';
 import { NpmClient } from '../src/registries/npm';
 import type * as reportCommand from '../src/reportCommand';
 
 const Module = require('node:module') as {
   _load: (id: string, parent: NodeModule | null | undefined, isMain?: boolean) => unknown;
 };
-const uri = (fsPath: string) => ({
-  scheme: 'file',
-  fsPath,
-  path: fsPath,
-  toString: () => pathToFileURL(fsPath).toString(),
-});
-type Uri = ReturnType<typeof uri>;
+const uri = (fsPath: string) => new FileUri(fsPath);
+type Uri = Pick<vscodeApi.Uri, 'scheme' | 'fsPath' | 'path' | 'toString'>;
 const folders: { name: string; uri: Uri }[] = [];
 let command: () => Promise<void>;
 let jsonCommand: () => Promise<void>;
@@ -42,6 +38,7 @@ const content = JSON.stringify(
   2
 );
 const vscode = {
+  Disposable,
   commands: {
     registerCommand: (name: string, callback: () => Promise<void>) => {
       if (name === 'freshDeps.report') command = callback;

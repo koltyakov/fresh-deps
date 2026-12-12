@@ -102,12 +102,10 @@ export function registerCandidateAuditCommand(
       running = false;
     }
   });
-  return {
-    dispose: () => {
-      disposed = true;
-      controller?.abort();
-      command?.dispose();
-      documents?.dispose();
-    },
-  };
+  return new vscode.Disposable(() => {
+    disposed = true;
+    controller?.abort();
+    command.dispose();
+    documents?.dispose();
+  });
 }

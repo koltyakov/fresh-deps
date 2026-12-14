@@ -1,7 +1,7 @@
 {
   "name": "fresh-deps",
   "displayName": "Dependency Update Checker",
-  "version": "0.7.5",
+  "version": "0.7.6",
   "description": "Highlights dependencies that have newer versions available, inline in your manifest files.",
   "categories": [
     "Linters",
@@ -60,7 +60,7 @@
     "vscode:install": "node scripts/vscode-install.mjs"
   },
   "dependencies": {
-    "minimatch": "11.0.12",
+    "minimatch": "11.0.13",
     "semver": "7.8.6",
     "yaml": "2.9.1"
   },
@@ -72,8 +72,8 @@
     "@vscode/vsce": "4.1.1",
     "esbuild": "0.28.2",
     "markdown-it": "15.0.3",
-    "oxfmt": "0.82.0",
-    "oxlint": "1.97.0",
+    "oxfmt": "0.83.0",
+    "oxlint": "1.98.0",
     "oxlint-tsgolint": "7.0.2009",
     "typescript": "7.0.2"
   },
@@ -414,9 +414,10 @@
               "volta",
               "packageManager",
               "overrides",
-              "resolutions"
+              "resolutions",
+              "allowScripts"
             ],
-            "description": "package.json sections to inspect, including volta, packageManager, overrides, and resolutions."
+            "description": "package.json sections to inspect, including volta, packageManager, overrides, resolutions, and allowScripts."
           },
           "freshDeps.go.enabled": {
             "type": "boolean",

@@ -2,14 +2,13 @@ import { normalizeNpmSpec, type NormalizedSpec } from '../versions';
 import type { DependencyRef } from '../types';
 
 interface Token {
-  type: 'string' | 'punct';
+  type: 'string' | 'boolean' | 'punct';
   value: string;
   line: number;
 }
 
 /**
- * Tolerant JSON(C) tokenizer: only strings and structural punctuation are kept,
- * which is all that is needed to locate dependency declarations and their positions.
+ * Tolerant JSON(C) tokenizer for dependency declarations and their positions.
  */
 export function tokenize(text: string): Token[] {
   const tokens: Token[] = [];
@@ -69,6 +68,13 @@ export function tokenize(text: string): Token[] {
       continue;
     }
 
+    if (text.startsWith('true', i) || text.startsWith('false', i)) {
+      const value = ch === 't' ? 'true' : 'false';
+      tokens.push({ type: 'boolean', value, line });
+      advance(value.length);
+      continue;
+    }
+
     if (ch === '{' || ch === '}' || ch === '[' || ch === ']' || ch === ':' || ch === ',') {
       advance();
       tokens.push({ type: 'punct', value: ch, line });
@@ -85,7 +91,7 @@ export function tokenize(text: string): Token[] {
 export function parsePackageJson(text: string, sections: string[]): DependencyRef[] {
   const deps = parseJsonDependencies(
     text,
-    sections.filter((section) => !['overrides', 'resolutions'].includes(section)),
+    sections.filter((section) => !['overrides', 'resolutions', 'allowScripts'].includes(section)),
     normalizeNpmSpec
   );
   const tokens = tokenize(text);
@@ -101,8 +107,16 @@ export function parsePackageJson(text: string, sections: string[]): DependencyRe
       stack.push({ key: key ?? '' });
       continue;
     }
-    if (token.type !== 'string' || tokens[i + 1]?.value !== ':' || tokens[i + 2]?.type !== 'string')
+    if (token.type !== 'string' || tokens[i + 1]?.value !== ':') continue;
+    if (stack.length === 2 && stack[1].key === 'allowScripts') {
+      if (!sections.includes('allowScripts') || tokens[i + 2]?.type !== 'boolean') continue;
+      const pin = /^((?:@[\w.-]+\/)?[a-z0-9-][\w.-]*)@([^@:/]+)$/i.exec(token.value);
+      if (!pin) continue;
+      const normalized = normalizeNpmSpec(pin[1], pin[2]);
+      if (normalized) deps.push({ ...normalized, line: token.line, section: 'allowScripts' });
       continue;
+    }
+    if (tokens[i + 2]?.type !== 'string') continue;
     const raw = tokens[i + 2].value;
     if (
       stack.length === 1 &&

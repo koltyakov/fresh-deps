@@ -140,6 +140,51 @@ test('package.json: skips non-version Volta values and never treats extends as a
   assert.deepStrictEqual(parsePackageJson(text, SECTIONS), []);
 });
 
+test('package.json: reports allowScripts versions on the key line for both boolean values', () => {
+  const text = [
+    '{',
+    '  "allowScripts": {',
+    '    "esbuild@0.28.2": true,',
+    '    "@scope/pkg@1.2.3-beta.1": // blocked',
+    '      false',
+    '  }',
+    '}',
+  ].join('\n');
+  assert.deepStrictEqual(parsePackageJson(text, SECTIONS), [
+    { name: 'esbuild', spec: '0.28.2', section: 'allowScripts', line: 2 },
+    { name: '@scope/pkg', spec: '1.2.3-beta.1', section: 'allowScripts', line: 3 },
+  ]);
+});
+
+test('package.json: ignores invalid, unversioned and nested allowScripts entries', () => {
+  const text = JSON.stringify({
+    allowScripts: {
+      esbuild: true,
+      '@scope/pkg': false,
+      'tag@latest': true,
+      'wildcard@*': false,
+      'bad@@1.2.3': true,
+      'invalid@not-a-version': true,
+      'string@1.0.0': '2.0.0',
+      nested: { 'inner@1.0.0': true },
+    },
+    config: { allowScripts: { 'other@1.0.0': true } },
+  });
+  assert.deepStrictEqual(parsePackageJson(text, SECTIONS), []);
+});
+
+test('package.json: allowScripts can be disabled independently of Volta and nested overrides', () => {
+  const text = JSON.stringify({
+    allowScripts: { 'esbuild@0.28.2': true },
+    volta: { node: '24.24.0' },
+    overrides: { parent: { esbuild: '0.28.3' } },
+  });
+  assert.deepStrictEqual(parsePackageJson(text, ['volta', 'overrides']), [
+    { name: 'node', spec: '24.24.0', section: 'volta', line: 0 },
+    { name: 'esbuild', spec: '0.28.3', section: 'overrides', line: 0 },
+  ]);
+});
+
 test('go.mod: reads block and single-line requires', () => {
   const text = [
     'module example.com/demo',

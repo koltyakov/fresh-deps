@@ -38,7 +38,7 @@ editor title bar or run `Fresh Deps: Check for Updates` from the Command Palette
 
 | Ecosystem | Manifests | Package source |
 |---|---|---|
-| JavaScript, TypeScript | `package.json`, including Volta, `packageManager`, overrides and resolutions; pnpm catalogs and overrides; Yarn catalogs | npm registry |
+| JavaScript, TypeScript | `package.json`, including Volta, `packageManager`, overrides, resolutions, and `allowScripts`; pnpm catalogs and overrides; Yarn catalogs | npm registry |
 | Go | `go.mod`, `go.work` runtime directives | Go module proxy and Go release metadata |
 | Python | `pyproject.toml`, `Pipfile`, requirements and constraints files, PEP 723 script blocks | PyPI or a source-selected custom index |
 | Rust | `Cargo.toml`, including inherited workspace dependencies | crates.io or configured HTTPS sparse registries |
@@ -161,6 +161,8 @@ Customize the colors through `workbench.colorCustomizations` using `freshDeps.co
 
 - Checks `dependencies`, `devDependencies`, `peerDependencies`, `optionalDependencies`, `packageManager`,
   nested npm/pnpm overrides, and Yarn resolutions. `freshDeps.npm.sections` applies only to `package.json`.
+- Checks versioned `allowScripts` keys such as `"esbuild@0.28.2": true` and `"@scope/pkg@1.2.3": false`.
+  If you customize `freshDeps.npm.sections`, include `"allowScripts"` to check these keys.
 - Volta checks local `node`, `npm`, `yarn`, and `pnpm` pins against npm; `extends` is not followed.
   Add `"volta"` to customized section lists to enable it, or remove it to disable it.
 - Reads `.npmrc` scoped registries and tokens. Default/named catalogs and npm aliases in
@@ -534,7 +536,7 @@ and package names may reveal private details. Review before sharing.
 | `freshDeps.includePrerelease` | `false` | Treat prereleases as updates |
 | `freshDeps.npm.enabled` | `true` | Check `package.json`, pnpm catalogs, and Yarn catalogs |
 | `freshDeps.npm.registry` | `""` | Registry override; empty reads `.npmrc` |
-| `freshDeps.npm.sections` | the four dependency sections, `volta`, `packageManager`, `overrides`, `resolutions` | Which sections to inspect |
+| `freshDeps.npm.sections` | the four dependency sections, `volta`, `packageManager`, `overrides`, `resolutions`, `allowScripts` | Which sections to inspect |
 | `freshDeps.go.enabled` | `true` | Check `go.mod` |
 | `freshDeps.go.proxy` | `""` | Proxy override; empty reads `GOPROXY` |
 | `freshDeps.go.includeIndirect` | `false` | Also check `// indirect` modules |
